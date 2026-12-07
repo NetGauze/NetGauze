@@ -4,7 +4,7 @@
 <registry xmlns="http://www.iana.org/assignments" id="ipfix">
 <title>IP Flow Information Export (IPFIX) Entities</title>
 <created>2007-05-10</created>
-<updated>2026-11-26</updated>
+<updated>2026-12-01</updated>
 
 <note><xref type="rfc" data="rfc7012"/> has obsoleted <xref type="rfc" data="rfc5102"/>. However, references to <xref type="rfc" data="rfc5102"/>
 remain as part of the historical record.</note>
@@ -12,7 +12,7 @@ remain as part of the historical record.</note>
 <registry id="ipfix-information-elements">
 <title>IPFIX Information Elements</title>
 <registration_rule>Expert Review</registration_rule>
-<expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+<expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
 <xref type="rfc" data="rfc7012"/>
 <xref type="rfc" data="rfc9710"/>
 <note>Values 0-127: NFv9-compatible</note>
@@ -12800,7 +12800,7 @@ node), according to OWDelay_HybridType1_IP_RFC9951_Seconds_Sum in the IANA <xref
 <registry id="ipfix-mpls-label-type">
 <title>IPFIX MPLS label type (Value 46)</title>
 <registration_rule>Expert Review</registration_rule>
-<expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+<expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
 <xref type="rfc" data="rfc7012"/>
 
 <record>
@@ -12889,7 +12889,7 @@ node), according to OWDelay_HybridType1_IP_RFC9951_Seconds_Sum in the IANA <xref
 <registry id="forwarding-status">
 <title>Forwarding Status (Value 89)</title>
 <registration_rule>Expert Review</registration_rule>
-<expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+<expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
 <xref type="rfc" data="rfc7270"/>
 
 <record>
@@ -12919,7 +12919,7 @@ node), according to OWDelay_HybridType1_IP_RFC9951_Seconds_Sum in the IANA <xref
 <registry id="forwarding-status-00b">
   <title>Status 00b: Unknown</title>
   <registration_rule>Expert Review</registration_rule>
-  <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+  <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
   <xref type="rfc" data="rfc7270"/>
  
   <record>
@@ -12933,7 +12933,7 @@ node), according to OWDelay_HybridType1_IP_RFC9951_Seconds_Sum in the IANA <xref
 <registry id="forwarding-status-01b">
   <title>Status 01b: Forwarded</title>
   <registration_rule>Expert Review</registration_rule>
-  <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+  <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
   <xref type="rfc" data="rfc7270"/>
   
   <record>
@@ -12982,7 +12982,7 @@ node), according to OWDelay_HybridType1_IP_RFC9951_Seconds_Sum in the IANA <xref
 <registry id="forwarding-status-10b">
   <title>Status 10b: Dropped</title>
   <registration_rule>Expert Review</registration_rule>
-  <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+  <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
   <xref type="rfc" data="rfc7270"/>
   
   <record>
@@ -13108,7 +13108,7 @@ node), according to OWDelay_HybridType1_IP_RFC9951_Seconds_Sum in the IANA <xref
 <registry id="forwarding-status-11b">
   <title>Status 11b: Consumed</title>
   <registration_rule>Expert Review</registration_rule>
-  <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+  <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
   <xref type="rfc" data="rfc7270"/>
   
   <record>
@@ -13153,7 +13153,7 @@ node), according to OWDelay_HybridType1_IP_RFC9951_Seconds_Sum in the IANA <xref
 <registry id="classification-engine-ids">
 <title>Classification Engine IDs (Value 101)</title>
 <registration_rule>Expert Review</registration_rule>
-<expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+<expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
 <xref type="rfc" data="rfc6759"/>
 
 <record>
@@ -13399,7 +13399,7 @@ enterprise.
   <registry id="ipfix-flow-end-reason">
     <title>flowEndReason (Value 136)</title>
     <registration_rule>Expert Review</registration_rule>
-    <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+    <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
     <xref type="rfc" data="rfc5102"/>
     
     <record>
@@ -13465,7 +13465,7 @@ enterprise.
   <registry id="ipfix-nat-originating-address-realm">
     <title>natOriginatingAddressRealm (Value 229)</title>
     <registration_rule>Expert Review</registration_rule>
-    <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+    <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
     <xref type="person" data="ipfix-iana_at_cisco.com"/>
     
     <record>
@@ -13491,7 +13491,7 @@ enterprise.
 <registry id="ipfix-nat-event-type">
 <title>NAT Event Type (Value 230)</title>
 <registration_rule>Expert Review</registration_rule>
-<expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+<expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
 <xref type="rfc" data="rfc8158"/>
 
 <record date="2017-03-27">
@@ -13614,7 +13614,7 @@ enterprise.
   <registry id="ipfix-firewall-event">
     <title>firewallEvent (Value 233)</title>
     <registration_rule>Expert Review</registration_rule>
-    <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+    <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
     <xref type="person" data="ipfix-iana_at_cisco.com"/>
     
     <record>
@@ -13664,7 +13664,7 @@ enterprise.
   <registry id="ipfix-biflow-direction">
     <title>biflowDirection (Value 239)</title>
     <registration_rule>Expert Review</registration_rule>
-    <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+    <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
     <xref type="rfc" data="rfc5103"/>
     
     <record>
@@ -13713,7 +13713,7 @@ enterprise.
   <registry id="ipfix-observation-point-type">
     <title>observationPointType (Value 277)</title>
     <registration_rule>Expert Review</registration_rule>
-    <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+    <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
     <xref type="person" data="ipfix-iana_at_cisco.com"/>
 
     <record>
@@ -13745,7 +13745,7 @@ enterprise.
   <registry id="ipfix-anonymization-technique">
     <title>anonymizationTechnique (Value 286)</title>
     <registration_rule>Expert Review</registration_rule>
-    <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+    <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
     <xref type="rfc" data="rfc6235"/>
     
     <record>
@@ -13867,7 +13867,7 @@ enterprise.
   <registry id="ipfix-nat-type">
     <title>natType (Value 297)</title>
     <registration_rule>Expert Review</registration_rule>
-    <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+    <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
     <xref type="person" data="ipfix-iana_at_cisco.com"/>
     
     <record>
@@ -13923,7 +13923,7 @@ enterprise.
   <registry id="ipfix-value-distribution-method">
     <title>valueDistributionMethod (Value 384)</title>
     <registration_rule>Expert Review</registration_rule>
-    <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+    <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
     <xref type="rfc" data="rfc7015"/>
     
     <record>
@@ -14039,7 +14039,7 @@ enterprise.
 <registry id="ipfix-flowselectoralgorithm">
 <title>flowSelectorAlgorithm (Value 390)</title>
 <registration_rule>Expert Review</registration_rule>
-<expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+<expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
 <xref type="rfc" data="rfc7014"/>
 
 <record>
@@ -14121,7 +14121,7 @@ hashSelectedRangeMax, hashOutputRangeMin, hashOutputRangeMax</parameters>
   <registry id="ipfix-data-link-frame-type">
     <title>dataLinkFrameType (Value 408)</title>
     <registration_rule>Expert Review</registration_rule>
-    <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+    <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
     <xref type="rfc" data="rfc7133"/>
     
     <record>
@@ -14146,7 +14146,7 @@ hashSelectedRangeMax, hashOutputRangeMin, hashOutputRangeMax</parameters>
   <registry id="ipfix-mib-capture-time-semantics">
     <title>mibCaptureTimeSemantics (Value 448)</title>
     <registration_rule>Expert Review</registration_rule>
-    <expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+    <expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
     <xref type="rfc" data="rfc8038"/>
     
     <record>
@@ -14205,7 +14205,7 @@ hashSelectedRangeMax, hashOutputRangeMin, hashOutputRangeMax</parameters>
 <registry id="ipfix-nat-quota-exceeded-event">
 <title>NAT Quota Exceeded Event Type (Value 466)</title>
 <registration_rule>Expert Review</registration_rule>
-<expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+<expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
 <xref type="rfc" data="rfc8158"/>
 
 <record date="2017-03-27">
@@ -14251,7 +14251,7 @@ hashSelectedRangeMax, hashOutputRangeMin, hashOutputRangeMax</parameters>
 <registry id="ipfix-nat-threshold-event">
 <title>NAT Threshold Event Type (Value 467)</title>
 <registration_rule>Expert Review</registration_rule>
-<expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+<expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
 <xref type="rfc" data="rfc8158"/>
 
 <record date="2017-03-27">
@@ -14296,7 +14296,7 @@ hashSelectedRangeMax, hashOutputRangeMin, hashOutputRangeMax</parameters>
 <registry id="ipfix-ipv6-srh-segment-type">
 <title>IPFIX IPv6 SRH Segment Type (Value 500)</title>
 <registration_rule>Expert Review</registration_rule>
-<expert>Thomas Graf, Pierre Francois, IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+<expert>Thomas Graf, Pierre Francois, IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
 <xref type="rfc" data="rfc9487"/>
 
 <record date="2023-06-08">
@@ -14685,7 +14685,7 @@ hashSelectedRangeMax, hashOutputRangeMin, hashOutputRangeMax</parameters>
 <xref type="rfc" data="rfc5610"/>
 <xref type="rfc-errata" data="1822"/>
 <registration_rule>Expert Review</registration_rule>
-<expert>IE Doctors (Andrew Feren, Brian Trammell, Nevil Brownlee, Paul Aitken)</expert>
+<expert>IE Doctors (Andrew Feren, Nevil Brownlee, Paul Aitken)</expert>
 
 <record>
 <value>0</value>
