@@ -25,6 +25,7 @@ use crate::wire::deserializer::nlri::{
 };
 use ipnet::{Ipv4Net, Ipv6Net};
 use netgauze_iana::address_family::{AddressFamily, AddressType, SubsequentAddressFamily};
+use netgauze_parse_utils::WritablePdu;
 use netgauze_parse_utils::test_helpers::*;
 
 use crate::community::*;
@@ -2856,4 +2857,64 @@ pub fn test_segment_identifier_unknown_tlvs_are_preserved() {
 
     test_parsed_completely_with_one_input_bytes_reader(&good_wire, false, &good);
     test_write_with_one_input(&good, false, &good_wire).expect("Failed to write");
+}
+
+#[test]
+fn test_long_path_attribute_sets_extended_length_flag() -> Result<(), PathAttributeWritingError> {
+    let communities = Communities::new((0..64).map(Community::new).collect::<Vec<_>>());
+    let attr = PathAttribute::from(
+        true,
+        true,
+        false,
+        false,
+        PathAttributeValue::Communities(communities.clone()),
+    )
+    .unwrap();
+    let mut buf = Vec::new();
+    attr.write(&mut buf)?;
+    assert_eq!(buf[0] & 0x10, 0x10, "Extended Length flag must be set");
+    assert_eq!(buf.len(), attr.len());
+    assert_eq!(&buf[2..4], &[0x01, 0x00], "length must be 256 octets");
+    let expected = PathAttribute::from(
+        true,
+        true,
+        false,
+        true,
+        PathAttributeValue::Communities(communities),
+    )
+    .unwrap();
+    test_parsed_completely_with_one_input_bytes_reader(
+        &buf,
+        &mut BgpParsingContext::default(),
+        &expected,
+    );
+
+    let unknown = UnknownAttribute::new(200, vec![0xab; 300]);
+    let attr = PathAttribute::from(
+        true,
+        true,
+        false,
+        false,
+        PathAttributeValue::UnknownAttribute(unknown.clone()),
+    )
+    .unwrap();
+    let mut buf = Vec::new();
+    attr.write(&mut buf)?;
+    assert_eq!(buf[0] & 0x10, 0x10, "Extended Length flag must be set");
+    assert_eq!(buf.len(), attr.len());
+    assert_eq!(&buf[2..4], &[0x01, 0x2c], "length must be 300 octets");
+    let expected = PathAttribute::from(
+        true,
+        true,
+        false,
+        true,
+        PathAttributeValue::UnknownAttribute(unknown),
+    )
+    .unwrap();
+    test_parsed_completely_with_one_input_bytes_reader(
+        &buf,
+        &mut BgpParsingContext::default(),
+        &expected,
+    );
+    Ok(())
 }
