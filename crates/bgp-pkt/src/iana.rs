@@ -1334,7 +1334,7 @@ impl TryFrom<u8> for TransitiveOpaqueExtendedCommunitySubType {
 }
 
 /// BGP Role Values used in the route leak prevention and detection procedures
-/// [RFC9234](https://datatracker.ietf.org/doc/html/rfc9234)
+/// [RFC9234](https://datatracker.ietf.org/doc/html/rfc9234) Section 4.1
 #[repr(u8)]
 #[derive(Display, FromRepr, Hash, Copy, Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "fuzz", derive(arbitrary::Arbitrary))]
@@ -1343,15 +1343,15 @@ pub enum BgpRoleValue {
     /// The local AS is a transit provider of the remote AS
     Provider = 0x00,
 
-    /// the local AS is a transit customer of the remote AS
-    Customer = 0x01,
-
     /// the local AS is a Route Server (usually at an Internet exchange point),
     /// and the remote AS is its RS-Client
-    RS = 0x02,
+    RS = 0x01,
 
     /// the local AS is a client of an RS and the RS is the remote AS
-    RsClient = 0x03,
+    RsClient = 0x02,
+
+    /// the local AS is a transit customer of the remote AS
+    Customer = 0x03,
 
     /// the local and remote ASes are Peers (i.e., have a lateral peering
     /// relationship)

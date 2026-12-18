@@ -1160,7 +1160,7 @@ fn test_bgp_role_otc_open() -> Result<(), BgpMessageWritingError> {
             )])),
             BgpOpenMessageParameter::Capabilities(Box::new([BgpCapability::ExtendedMessage])),
             BgpOpenMessageParameter::Capabilities(Box::new([BgpCapability::BgpRole(
-                BgpRoleCapability::new(BgpRoleValue::RsClient),
+                BgpRoleCapability::new(BgpRoleValue::Customer),
             )])),
             BgpOpenMessageParameter::Capabilities(Box::new([BgpCapability::AddPath(
                 AddPathCapability::new(vec![AddPathAddressFamily::new(

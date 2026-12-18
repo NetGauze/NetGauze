@@ -339,37 +339,50 @@ fn test_extended_next_hop_encoding_capability() -> Result<(), BGPCapabilityWriti
 
 #[test]
 fn test_bgp_role_capability() -> Result<(), BGPCapabilityWritingError> {
-    let good_wire = [9, 1, 4];
-    let undefined_role_wire = [9, 1, 255];
-    let invalid_length_wire = [9, 255, 4];
+    // RFC 9234 Section 4.1, Table 1
+    let cases = [
+        (0u8, BgpRoleValue::Provider),
+        (1u8, BgpRoleValue::RS),
+        (2u8, BgpRoleValue::RsClient),
+        (3u8, BgpRoleValue::Customer),
+        (4u8, BgpRoleValue::Peer),
+    ];
 
-    let good = BgpCapability::BgpRole(BgpRoleCapability::new(BgpRoleValue::Peer));
-    let undefined_role = BgpCapabilityParsingError::BgpRoleCapabilityError(
-        BgpRoleCapabilityParsingError::UndefinedBgpRoleValue {
-            offset: 2,
-            code: undefined_role_wire[2],
-        },
-    );
+    for (code, role) in cases {
+        let good_wire = [9, 1, code];
+        let good = BgpCapability::BgpRole(BgpRoleCapability::new(role));
+        assert_eq!(u8::from(role), code);
+        assert_eq!(BgpRoleValue::try_from(code), Ok(role));
+        test_parsed_completely_bytes_reader(&good_wire, &good);
+        test_write(&good, &good_wire)?;
+    }
+
+    for undefined_code in [5u8, 255u8] {
+        let undefined_role_wire = [9, 1, undefined_code];
+        let undefined_role = BgpCapabilityParsingError::BgpRoleCapabilityError(
+            BgpRoleCapabilityParsingError::UndefinedBgpRoleValue {
+                offset: 2,
+                code: undefined_code,
+            },
+        );
+        test_parse_error_bytes_reader::<BgpCapability, BgpCapabilityParsingError>(
+            &undefined_role_wire,
+            &undefined_role,
+        );
+    }
+
+    let invalid_length_wire = [9, 255, 4];
     let invalid_length = BgpCapabilityParsingError::BgpRoleCapabilityError(
         BgpRoleCapabilityParsingError::InvalidLength {
             offset: 1,
             length: invalid_length_wire[1],
         },
     );
-
-    test_parsed_completely_bytes_reader(&good_wire, &good);
-
-    test_parse_error_bytes_reader::<BgpCapability, BgpCapabilityParsingError>(
-        &undefined_role_wire,
-        &undefined_role,
-    );
-
     test_parse_error_bytes_reader::<BgpCapability, BgpCapabilityParsingError>(
         &invalid_length_wire,
         &invalid_length,
     );
 
-    test_write(&good, &good_wire)?;
     Ok(())
 }
 
