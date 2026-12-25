@@ -21,12 +21,11 @@ use crate::wire::serializer::BmpMessageWritingError;
 use crate::{BmpMessage, BmpPeerType, PeerKey, v3, v4};
 use bytes::{Buf, BufMut, BytesMut};
 use netgauze_bgp_pkt::BgpMessage;
-use netgauze_bgp_pkt::capabilities::BgpCapability;
 use netgauze_iana::address_family::AddressType;
 use std::collections::HashMap;
 
 use crate::wire::deserializer::BmpParsingContext;
-use netgauze_bgp_pkt::capabilities::AddPathCapability;
+use netgauze_bgp_pkt::capabilities::AddPathAddressFamily;
 use netgauze_parse_utils::WritablePdu;
 use netgauze_parse_utils::reader::SliceReader;
 use netgauze_parse_utils::traits::ParseFromWithOneInput;
@@ -63,13 +62,20 @@ pub struct BmpCodec {
     ctx: BmpParsingContext,
 }
 
-#[inline]
-fn get_add_path_caps(capabilities: Vec<&BgpCapability>) -> Vec<AddPathCapability> {
-    capabilities
-        .into_iter()
-        .filter_map(|cap| match cap {
-            BgpCapability::AddPath(add_path) => Some(add_path.clone()),
-            _ => None,
+/// Address types with ADD-PATH in the routes of one direction of a BGP session
+///
+/// [RFC 7911 Section 5](https://datatracker.ietf.org/doc/html/rfc7911#section-5):
+/// a Path Identifier is used for an address type only if the sender of the
+/// routes can send multiple paths, and the receiver can receive them.
+fn negotiate_add_path(
+    sender: &HashMap<AddressType, AddPathAddressFamily>,
+    receiver: &HashMap<AddressType, AddPathAddressFamily>,
+) -> HashMap<AddressType, bool> {
+    sender
+        .iter()
+        .filter_map(|(address_type, sender)| {
+            let receiver = receiver.get(address_type)?;
+            Some((*address_type, sender.send() && receiver.receive()))
         })
         .collect()
 }
@@ -94,28 +100,14 @@ impl BmpParsingContext {
                     _ => return,
                 };
 
-            let sent_add_path_caps = get_add_path_caps(sent_open.capabilities());
-            let received_add_path_caps = get_add_path_caps(received_open.capabilities());
-
-            // ADD-PATH is directional: per [RFC 7911 Section 4](https://datatracker.ietf.org/doc/html/rfc7911#section-4)
-            // a speaker only puts Path Identifiers on the wire for an address
-            // family when it advertised "Send" *and* its peer advertised
-            // "Receive". The two OPEN messages must therefore be matched up
-            // flag-by-flag; intersecting the capabilities and then reading a
-            // single flag is wrong in both directions. It reports ADD-PATH as
-            // enabled when both peers advertise the same receive-only flags
-            // (nobody sends Path Identifiers, yet the parser expects them), and
-            // reports it disabled whenever the flags legitimately differ
-            // between the two sides, which is the normal negotiated case.
-            let add_path_flags =
-                |caps: &[AddPathCapability]| -> HashMap<AddressType, (bool, bool)> {
-                    caps.iter()
-                        .flat_map(|cap| cap.address_families())
-                        .map(|af| (af.address_type(), (af.send(), af.receive())))
-                        .collect()
-                };
-            let local_add_path = add_path_flags(&sent_add_path_caps);
-            let remote_add_path = add_path_flags(&received_add_path_caps);
+            // The O flag of the Peer Up is ignored: it applies to the session,
+            // whether routes are from the Adj-RIB-In or the Adj-RIB-Out is only
+            // known from the messages carrying them, see
+            // [RFC 8671 Section 6](https://datatracker.ietf.org/doc/html/rfc8671#section-6).
+            let sent_add_path = sent_open.add_path();
+            let received_add_path = received_open.add_path();
+            let add_path_in = negotiate_add_path(&received_add_path, &sent_add_path);
+            let add_path_out = negotiate_add_path(&sent_add_path, &received_add_path);
 
             // [RFC 8277 Section 2.1](https://datatracker.ietf.org/doc/html/rfc8277#section-2.1):
             // multiple labels can be used for an address type only if both OPEN
@@ -131,9 +123,8 @@ impl BmpParsingContext {
                 .map(|address_type| (address_type, u8::MAX))
                 .collect();
 
-            // Add Key for the router announcing BMP to the collector
-            let peer_key = PeerKey::from_peer_header(peer_up.peer_header());
-            let bgp_ctx = ctx.entry(peer_key).or_default();
+            let peer_header = peer_up.peer_header();
+            let peer_key = PeerKey::from_peer_header(peer_header);
             // According to [RFC 9069 Section 6.1.1](https://datatracker.ietf.org/doc/html/rfc9069#name-multiple-loc-rib-peers)
             // In some implementations, it might be required to have more than
             // one emulated peer for Loc-RIB to convey different
@@ -144,70 +135,36 @@ impl BmpParsingContext {
             // the OPEN message indicating the address family capabilities.
             // A BMP receiver MUST process these capabilities to know which peer
             // belongs to which address family.
-            if !matches!(peer_key.peer_type(), BmpPeerType::LocRibInstancePeer { .. }) {
-                bgp_ctx.add_path_mut().clear();
-                bgp_ctx.multiple_labels_mut().clear();
+            if matches!(peer_key.peer_type(), BmpPeerType::LocRibInstancePeer { .. }) {
+                // The open message is duplicated, and there's only one
+                // direction
+                let bgp_ctx = ctx.entry(peer_key).or_default().adj_rib_in_mut();
+                bgp_ctx.add_path_mut().extend(add_path_in);
+                bgp_ctx.multiple_labels_mut().extend(multiple_labels);
+                return;
             }
-            // Determine if we need to track Adj-RIB-Out based on Peer Type,
-            // which is useful to select ADD-Path behavior for either sending or
-            // receive
-            let adj_rib_out = match peer_up.peer_header().peer_type() {
-                BmpPeerType::GlobalInstancePeer { adj_rib_out, .. }
-                | BmpPeerType::RdInstancePeer { adj_rib_out, .. }
-                | BmpPeerType::LocalInstancePeer { adj_rib_out, .. } => adj_rib_out,
-                _ => false,
-            };
 
-            // adj-rib-out: we send to the peer  -> we must Send, peer must
-            // Receive adj-rib-in : the peer sent to us  -> peer
-            // must Send, we must Receive
-            for (address_type, (local_send, local_receive)) in &local_add_path {
-                let Some((remote_send, remote_receive)) = remote_add_path.get(address_type) else {
-                    continue;
-                };
-                let in_use = if adj_rib_out {
-                    *local_send && *remote_receive
-                } else {
-                    *remote_send && *local_receive
-                };
-                bgp_ctx.add_path_mut().insert(*address_type, in_use);
-            }
-            bgp_ctx.multiple_labels_mut().extend(&multiple_labels);
-
-            // Add a key for the BGP Peer of the first router
-            // In Loc-Rib the bgp open message is duplicated, no need to go
-            // through it again.
-            if !matches!(peer_key.peer_type(), BmpPeerType::LocRibInstancePeer { .. }) {
-                let peer_key = PeerKey::new(
-                    peer_up.peer_header().address(),
-                    peer_up.peer_header().peer_type(),
-                    peer_up.peer_header().rd(),
-                    peer_up.peer_header().peer_as(),
-                    received_open.bgp_id(),
-                );
-                let bgp_ctx = ctx.entry(peer_key).or_default();
-                // Determine if we need to track Adj-RIB-Out based on Peer Type,
-                // which is useful to select ADD-Path behavior for either
-                // sending or receive
-                let adj_rib_out = match peer_up.peer_header().peer_type() {
-                    BmpPeerType::GlobalInstancePeer { adj_rib_out, .. }
-                    | BmpPeerType::RdInstancePeer { adj_rib_out, .. }
-                    | BmpPeerType::LocalInstancePeer { adj_rib_out, .. } => adj_rib_out,
-                    _ => false,
-                };
-                for (address_type, (local_send, local_receive)) in &local_add_path {
-                    let Some((remote_send, remote_receive)) = remote_add_path.get(address_type)
-                    else {
-                        continue;
-                    };
-                    let in_use = if adj_rib_out {
-                        *local_send && *remote_receive
-                    } else {
-                        *remote_send && *local_receive
-                    };
-                    bgp_ctx.add_path_mut().insert(*address_type, in_use);
-                }
-                *bgp_ctx.multiple_labels_mut() = multiple_labels;
+            // The peer is known by the BGP ID in the header, and the one it
+            // sent
+            let received_peer_key = PeerKey::new(
+                peer_header.address(),
+                peer_header.peer_type(),
+                peer_header.rd(),
+                peer_header.peer_as(),
+                received_open.bgp_id(),
+            );
+            for key in [peer_key, received_peer_key] {
+                let peer_ctx = ctx.entry(key).or_default();
+                let adj_rib_in = peer_ctx.adj_rib_in_mut();
+                adj_rib_in.add_path_mut().clone_from(&add_path_in);
+                adj_rib_in
+                    .multiple_labels_mut()
+                    .clone_from(&multiple_labels);
+                let adj_rib_out = peer_ctx.adj_rib_out_mut();
+                adj_rib_out.add_path_mut().clone_from(&add_path_out);
+                adj_rib_out
+                    .multiple_labels_mut()
+                    .clone_from(&multiple_labels);
             }
         }
 
@@ -326,8 +283,8 @@ mod tests {
     use crate::*;
     use chrono::TimeZone;
     use netgauze_bgp_pkt::capabilities::{
-        ExtendedNextHopEncoding, ExtendedNextHopEncodingCapability, FourOctetAsCapability,
-        MultiProtocolExtensionsCapability,
+        BgpCapability, ExtendedNextHopEncoding, ExtendedNextHopEncodingCapability,
+        FourOctetAsCapability, MultiProtocolExtensionsCapability,
     };
     use netgauze_bgp_pkt::open::{BgpOpenMessage, BgpOpenMessageParameter};
     use netgauze_iana::address_family::{AddressFamily, AddressType};
@@ -687,6 +644,7 @@ mod tests {
             .ctx
             .get_peer(&peer_key)
             .expect("peer lookup failed")
+            .adj_rib_in()
             .add_path();
         assert_eq!(
             add_path1,
@@ -702,6 +660,7 @@ mod tests {
             .ctx
             .get_peer(&peer_key)
             .expect("peer lookup failed")
+            .adj_rib_in()
             .add_path();
         assert_eq!(
             add_path2,
@@ -718,8 +677,12 @@ mod add_path_negotiation_tests {
     use super::*;
     use crate::PeerHeader;
     use ipnet::Ipv4Net;
-    use netgauze_bgp_pkt::capabilities::{AddPathAddressFamily, AddPathCapability, MultipleLabel};
-    use netgauze_bgp_pkt::nlri::{Ipv4NlriMplsLabelsAddress, MplsLabel};
+    use netgauze_bgp_pkt::capabilities::{
+        AddPathAddressFamily, AddPathCapability, BgpCapability, MultipleLabel,
+    };
+    use netgauze_bgp_pkt::nlri::{
+        Ipv4NlriMplsLabelsAddress, Ipv4Unicast, Ipv4UnicastAddress, MplsLabel,
+    };
     use netgauze_bgp_pkt::open::{BgpOpenMessage, BgpOpenMessageParameter};
     use netgauze_bgp_pkt::path_attribute::{MpReach, PathAttribute, PathAttributeValue};
     use netgauze_bgp_pkt::update::BgpUpdateMessage;
@@ -727,32 +690,49 @@ mod add_path_negotiation_tests {
     use std::net::{IpAddr, Ipv4Addr};
     use std::str::FromStr;
 
-    /// Same as [`negotiated_add_path`] but wrapped in a v4 message.
+    /// Reports what the parsing context concludes for the routes in one
+    /// direction after a Peer Up. Its O flag must not matter.
+    fn negotiated(
+        local: (bool, bool),
+        remote: (bool, bool),
+        adj_rib_out: bool,
+        to_msg: impl Fn(v3::PeerUpNotificationMessage) -> BmpMessage,
+    ) -> bool {
+        let results = [false, true].map(|peer_up_flag| {
+            let (peer_up, key) = build_peer_up(local, remote, peer_up_flag);
+            let mut ctx = BmpParsingContext::default();
+            ctx.update(&to_msg(peer_up));
+            ctx.get_peer(&key)
+                .and_then(|c| {
+                    let bgp_ctx = if adj_rib_out {
+                        c.adj_rib_out()
+                    } else {
+                        c.adj_rib_in()
+                    };
+                    bgp_ctx.add_path().get(&AddressType::Ipv4Unicast).copied()
+                })
+                .unwrap_or(false)
+        });
+        assert_eq!(results[0], results[1], "the O flag of the Peer Up was used");
+        results[0]
+    }
+
+    /// Reports what the parsing context concludes for a v4 Peer Up.
     fn negotiated_add_path_v4(
         local: (bool, bool),
         remote: (bool, bool),
         adj_rib_out: bool,
     ) -> bool {
-        let (peer_up, key) = build_peer_up(local, remote, adj_rib_out);
-        let mut ctx = BmpParsingContext::default();
-        ctx.update(&BmpMessage::V4(v4::BmpMessageValue::PeerUpNotification(
-            peer_up,
-        )));
-        ctx.get_peer(&key)
-            .and_then(|c| c.add_path().get(&AddressType::Ipv4Unicast).copied())
-            .unwrap_or(false)
+        negotiated(local, remote, adj_rib_out, |peer_up| {
+            BmpMessage::V4(v4::BmpMessageValue::PeerUpNotification(peer_up))
+        })
     }
 
     /// Reports what the parsing context concludes for a v3 Peer Up.
     fn negotiated_add_path(local: (bool, bool), remote: (bool, bool), adj_rib_out: bool) -> bool {
-        let (peer_up, key) = build_peer_up(local, remote, adj_rib_out);
-        let mut ctx = BmpParsingContext::default();
-        ctx.update(&BmpMessage::V3(v3::BmpMessageValue::PeerUpNotification(
-            peer_up,
-        )));
-        ctx.get_peer(&key)
-            .and_then(|c| c.add_path().get(&AddressType::Ipv4Unicast).copied())
-            .unwrap_or(false)
+        negotiated(local, remote, adj_rib_out, |peer_up| {
+            BmpMessage::V3(v3::BmpMessageValue::PeerUpNotification(peer_up))
+        })
     }
 
     /// Builds a Peer Up where both OPENs advertise ADD-PATH with the given
@@ -895,8 +875,13 @@ mod add_path_negotiation_tests {
                 let mut ctx = BmpParsingContext::default();
                 ctx.update(&msg);
                 assert_eq!(
-                    ctx.get_peer(&key).map(|c| c.multiple_labels()),
-                    Some(&expected)
+                    ctx.get_peer(&key).map(|c| {
+                        (
+                            c.adj_rib_in().multiple_labels().clone(),
+                            c.adj_rib_out().multiple_labels().clone(),
+                        )
+                    }),
+                    Some((expected.clone(), expected.clone()))
                 );
             }
         }
@@ -951,6 +936,66 @@ mod add_path_negotiation_tests {
                 Ok(Some(route_monitoring)),
                 "{count} labels"
             );
+        }
+        Ok(())
+    }
+
+    /// Routes of both directions are sent for the same peer after one Peer Up,
+    /// and only one of them has Path Identifiers.
+    #[test]
+    fn test_route_monitoring_add_path_direction() -> Result<(), BmpMessageWritingError> {
+        const RECEIVE: (bool, bool) = (false, true);
+        const SEND: (bool, bool) = (true, false);
+        const BOTH: (bool, bool) = (true, true);
+        // (local, remote, Path Identifier in Adj-RIB-In, in Adj-RIB-Out)
+        for (local, remote, path_id_in, path_id_out) in [
+            (RECEIVE, BOTH, Some(1), None),
+            (SEND, BOTH, None, Some(1)),
+            (BOTH, BOTH, Some(1), Some(1)),
+        ] {
+            let (peer_up, _) = build_peer_up(local, remote, false);
+            let route_monitoring = |adj_rib_out, path_id| {
+                let peer_header = PeerHeader::new(
+                    BmpPeerType::GlobalInstancePeer {
+                        ipv6: false,
+                        post_policy: false,
+                        asn2: false,
+                        adj_rib_out,
+                    },
+                    None,
+                    peer_up.peer_header().address(),
+                    peer_up.peer_header().peer_as(),
+                    peer_up.peer_header().bgp_id(),
+                    None,
+                );
+                let withdrawn = Ipv4UnicastAddress::new(
+                    path_id,
+                    Ipv4Unicast::from_net(Ipv4Net::from_str("111.1.1.1/32").unwrap()).unwrap(),
+                );
+                let update =
+                    BgpMessage::Update(BgpUpdateMessage::new(vec![withdrawn], vec![], vec![]));
+                BmpMessage::V3(v3::BmpMessageValue::RouteMonitoring(
+                    v3::RouteMonitoringMessage::build(peer_header, update).unwrap(),
+                ))
+            };
+            let messages = [
+                BmpMessage::V3(v3::BmpMessageValue::PeerUpNotification(peer_up.clone())),
+                route_monitoring(false, path_id_in),
+                route_monitoring(true, path_id_out),
+                route_monitoring(false, path_id_in),
+            ];
+            let mut codec = BmpCodec::default();
+            let mut buf = BytesMut::new();
+            for msg in &messages {
+                codec.encode(msg.clone(), &mut buf)?;
+            }
+            for msg in messages {
+                assert_eq!(
+                    codec.decode(&mut buf),
+                    Ok(Some(msg)),
+                    "local {local:?}, remote {remote:?}"
+                );
+            }
         }
         Ok(())
     }
