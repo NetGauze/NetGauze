@@ -17,19 +17,22 @@
 //! and capabilities framing ([RFC5492](https://datatracker.ietf.org/doc/html/rfc5492)).
 //! See also the captured sessions in `assets/pcaps/bgp/multiple-labels`.
 
-use crate::BgpOpenMessage;
 use crate::capabilities::*;
 use crate::nlri::*;
 use crate::open::BgpOpenMessageParameter;
-use crate::path_attribute::MpUnreach;
+use crate::path_attribute::{MpReach, MpUnreach, PathAttribute, PathAttributeValue};
 use crate::wire::deserializer::BgpParsingContext;
 use crate::wire::deserializer::capabilities::*;
 use crate::wire::deserializer::nlri::*;
+use crate::wire::deserializer::path_attribute::{MpReachParsingError, PathAttributeParsingError};
+use crate::wire::deserializer::update::BgpUpdateMessageParsingError;
 use crate::wire::serializer::capabilities::BGPCapabilityWritingError;
 use crate::wire::serializer::nlri::*;
 use crate::wire::serializer::open::BgpOpenMessageWritingError;
+use crate::{BgpOpenMessage, BgpUpdateMessage};
 use ipnet::{Ipv4Net, Ipv6Net};
 use netgauze_iana::address_family::AddressType;
+use netgauze_parse_utils::WritablePdu;
 use netgauze_parse_utils::reader::SliceReader;
 use netgauze_parse_utils::test_helpers::*;
 use netgauze_parse_utils::traits::{ParseFromWithOneInput, ParseFromWithThreeInputs};
@@ -282,23 +285,118 @@ fn test_single_label_ignores_bottom_of_stack() {
     test_parsed_completely_with_three_inputs_bytes_reader(&wire, false, false, 1, &good);
 }
 
-/// The third label must not be read as the prefix `0.18.193.10/32`
+/// RFC 8277: an update binding more labels to a prefix than allowed is treated
+/// as a withdrawal, so its prefixes must still be parsed.
 #[test]
 fn test_label_stack_limit_exceeded() {
-    let wire = [
-        0x50, 0x00, 0x06, 0x40, 0x00, 0x0c, 0x80, 0x00, 0x12, 0xc1, 0x0a,
+    let labels = vec![
+        MplsLabel::new(LABEL_100),
+        MplsLabel::new([0x00, 0x0c, 0x80]),
+        MplsLabel::new([0x00, 0x12, 0xc1]),
     ];
-    let error = Ipv4NlriMplsLabelsAddressParsingError::MplsLabelError(
-        MplsLabelParsingError::LabelStackLimitExceeded {
-            offset: 1,
-            limit: 2,
-        },
-    );
-    test_parse_error_with_three_inputs_bytes_reader::<
-        Ipv4NlriMplsLabelsAddress,
-        bool,
-        bool,
-        u8,
-        Ipv4NlriMplsLabelsAddressParsingError,
-    >(&wire, false, false, 2, &error);
+    let v4 = Ipv4Net::from_str("10.0.0.0/8").unwrap();
+    let v6 = Ipv6Net::from_str("2001:db8::/32").unwrap();
+    let next_hop = Ipv4Addr::new(10, 10, 10, 10);
+    let labeled_next_hop = LabeledNextHop::Ipv4(LabeledIpv4NextHop::new(rd(), next_hop));
+    let cases = [
+        (
+            AddressType::Ipv4NlriMplsLabels,
+            MpReach::Ipv4NlriMplsLabels {
+                next_hop: next_hop.into(),
+                next_hop_local: None,
+                nlri: Box::new([
+                    // within the limits
+                    Ipv4NlriMplsLabelsAddress::from(
+                        None,
+                        vec![MplsLabel::new(LABEL_200_BOTTOM)],
+                        v4,
+                    )
+                    .unwrap(),
+                    Ipv4NlriMplsLabelsAddress::from(None, labels.clone(), v4).unwrap(),
+                ]),
+            },
+        ),
+        (
+            AddressType::Ipv4MplsLabeledVpn,
+            MpReach::Ipv4MplsVpnUnicast {
+                next_hop: labeled_next_hop,
+                nlri: Box::new([Ipv4MplsVpnUnicastAddress::new_no_path_id(
+                    rd(),
+                    labels.clone(),
+                    Ipv4Unicast::from_net(v4).unwrap(),
+                )]),
+            },
+        ),
+        (
+            AddressType::Ipv6NlriMplsLabels,
+            MpReach::Ipv6NlriMplsLabels {
+                next_hop: next_hop.into(),
+                next_hop_local: None,
+                nlri: Box::new(
+                    [Ipv6NlriMplsLabelsAddress::from(None, labels.clone(), v6).unwrap()],
+                ),
+            },
+        ),
+        (
+            AddressType::Ipv6MplsLabeledVpn,
+            MpReach::Ipv6MplsVpnUnicast {
+                next_hop: labeled_next_hop,
+                nlri: Box::new([Ipv6MplsVpnUnicastAddress::new_no_path_id(
+                    rd(),
+                    labels,
+                    Ipv6Unicast::from_net(v6).unwrap(),
+                )]),
+            },
+        ),
+    ];
+    for (address_type, mp_reach) in cases {
+        let update = BgpUpdateMessage::new(
+            vec![],
+            vec![
+                PathAttribute::from(
+                    true,
+                    false,
+                    false,
+                    false,
+                    PathAttributeValue::MpReach(mp_reach),
+                )
+                .unwrap(),
+            ],
+            vec![],
+        );
+        let mut wire = vec![];
+        update.write(&mut wire).unwrap();
+        for (limit, exceeded) in [(2, true), (3, false), (u8::MAX, false)] {
+            for strict in [false, true] {
+                let mut ctx = BgpParsingContext::new(
+                    true,
+                    HashMap::from([(address_type, limit)]),
+                    HashMap::new(),
+                    true,
+                    true,
+                    true,
+                    strict,
+                );
+                let error = PathAttributeParsingError::MpReachErrorError(
+                    MpReachParsingError::LabelStackLimitExceeded {
+                        offset: 4,
+                        address_type,
+                        labels: 3,
+                        limit,
+                    },
+                );
+                let parsed = BgpUpdateMessage::parse(&mut SliceReader::new(&wire), &mut ctx);
+                if exceeded && strict {
+                    assert_eq!(
+                        parsed,
+                        Err(BgpUpdateMessageParsingError::PathAttributeError(error))
+                    );
+                    continue;
+                }
+                assert_eq!(parsed.as_ref(), Ok(&update));
+                let expected = if exceeded { vec![error] } else { vec![] };
+                assert_eq!(ctx.parsing_errors().path_attr_errors(), &expected);
+            }
+        }
+    }
 }

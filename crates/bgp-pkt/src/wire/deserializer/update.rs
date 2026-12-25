@@ -19,11 +19,11 @@ use crate::BgpUpdateMessage;
 use crate::iana::PathAttributeType;
 use crate::nlri::{Ipv4Unicast, Ipv4UnicastAddress};
 use crate::notification::UpdateMessageError;
-use crate::path_attribute::PathAttribute;
+use crate::path_attribute::{PathAttribute, PathAttributeValue};
 use crate::wire::deserializer::BgpParsingContext;
 use crate::wire::deserializer::path_attribute::{
     EXTENDED_LENGTH_PATH_ATTRIBUTE_MASK, LOCAL_PREFERENCE_LEN, MULTI_EXIT_DISCRIMINATOR_LEN,
-    NEXT_HOP_LEN, OriginParsingError, PathAttributeParsingError,
+    NEXT_HOP_LEN, OriginParsingError, PathAttributeParsingError, check_label_stack_limit,
 };
 use ipnet::Ipv4Net;
 use netgauze_iana::address_family::AddressType;
@@ -214,6 +214,21 @@ impl<'a> ParseFromWithOneInput<'a, &mut BgpParsingContext> for BgpUpdateMessage 
             let mut next_buf = path_attributes_buf;
             match PathAttribute::parse(&mut next_buf, &mut *ctx) {
                 Ok(element) => {
+                    if let PathAttributeValue::MpReach(mp_reach) = element.value()
+                        && let Err(err) = check_label_stack_limit(
+                            path_attributes_buf.offset(),
+                            mp_reach,
+                            &ctx.multiple_labels,
+                        )
+                    {
+                        let err = PathAttributeParsingError::from(err);
+                        if ctx.fail_on_malformed_path_attr {
+                            return Err(err.into());
+                        }
+                        // The attribute is kept for its prefixes, they're
+                        // needed to treat them as withdrawn.
+                        ctx.parsing_errors.path_attr_errors.push(err);
+                    }
                     path_attributes.push(element);
                     path_attributes_buf = next_buf;
                 }
