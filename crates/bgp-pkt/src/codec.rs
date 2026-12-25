@@ -14,7 +14,7 @@
 // limitations under the License.
 
 use crate::BgpMessage;
-use crate::capabilities::BgpCapability;
+use crate::capabilities::{AddPathAddressFamily, BgpCapability};
 use crate::wire::deserializer::{
     BgpMessageParsingError, BgpParsingContext, BgpParsingIgnoredErrors,
 };
@@ -42,6 +42,10 @@ pub struct BgpCodec {
     /// Labels the peer announced it can receive, `None` until it sends an open
     /// message
     multiple_labels_received: Option<HashMap<AddressType, u8>>,
+    /// ADD-PATH we announced, `None` until we send an open message
+    add_path_sent: Option<HashMap<AddressType, AddPathAddressFamily>>,
+    /// ADD-PATH the peer announced, `None` until it sends an open message
+    add_path_received: Option<HashMap<AddressType, AddPathAddressFamily>>,
     ctx: BgpParsingContext,
 }
 
@@ -52,6 +56,8 @@ impl BgpCodec {
             asn4_received: Some(asn4),
             multiple_labels_sent: None,
             multiple_labels_received: None,
+            add_path_sent: None,
+            add_path_received: None,
             ctx: BgpParsingContext::new(
                 true,
                 HashMap::new(),
@@ -70,6 +76,8 @@ impl BgpCodec {
             asn4_received: Some(asn4),
             multiple_labels_sent: None,
             multiple_labels_received: None,
+            add_path_sent: None,
+            add_path_received: None,
             ctx,
         }
     }
@@ -97,6 +105,30 @@ impl BgpCodec {
                 .map(|address_type| (*address_type, u8::MAX))
                 .collect(),
         };
+    }
+
+    /// Set the address types for which the peer includes a Path Identifier from
+    /// the open messages seen so far.
+    ///
+    /// [RFC7911](https://datatracker.ietf.org/doc/html/rfc7911): the peer must
+    /// be able to send multiple paths, and we must be able to receive them.
+    /// When the codec is used to observe only the messages of the peer, then
+    /// what was sent to it is not known, and the peer is assumed to send them
+    /// if it's able to.
+    fn negotiate_add_path(&mut self) {
+        let Some(received) = &self.add_path_received else {
+            return;
+        };
+        *self.ctx.add_path_mut() = received
+            .iter()
+            .map(|(address_type, peer)| {
+                let can_receive = self.add_path_sent.as_ref().is_none_or(|sent| {
+                    sent.get(address_type)
+                        .is_some_and(AddPathAddressFamily::receive)
+                });
+                (*address_type, peer.send() && can_receive)
+            })
+            .collect();
     }
 }
 
@@ -157,6 +189,8 @@ impl Decoder for BgpCodec {
                             self.asn4_received = Some(asn4);
                             self.multiple_labels_received = Some(open.multiple_labels());
                             self.negotiate_multiple_labels();
+                            self.add_path_received = Some(open.add_path());
+                            self.negotiate_add_path();
                         }
                         Ok(Some((msg, self.ctx.reset_parsing_errors())))
                     }
@@ -189,6 +223,8 @@ impl Encoder<BgpMessage> for BgpCodec {
             self.asn4_sent = Some(asn4);
             self.multiple_labels_sent = Some(open.multiple_labels());
             self.negotiate_multiple_labels();
+            self.add_path_sent = Some(open.add_path());
+            self.negotiate_add_path();
         }
         msg.write(&mut dst.writer())
     }

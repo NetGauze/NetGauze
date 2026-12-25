@@ -14,7 +14,7 @@
 // limitations under the License.
 
 //! Representations for BGP Open message
-use crate::capabilities::{BgpCapability, MultipleLabel};
+use crate::capabilities::{AddPathAddressFamily, BgpCapability, MultipleLabel};
 use crate::{Deserialize, Serialize};
 use netgauze_iana::address_family::AddressType;
 use std::collections::HashMap;
@@ -113,6 +113,22 @@ impl BgpOpenMessage {
             .flat_map(|x| match x {
                 BgpOpenMessageParameter::Capabilities(capabilities_vec) => capabilities_vec,
             })
+            .collect()
+    }
+
+    /// Address types with ADD-PATH, and whether the sender of this message is
+    /// able to send and to receive multiple paths for them.
+    ///
+    /// See [RFC7911](https://datatracker.ietf.org/doc/html/rfc7911).
+    pub fn add_path(&self) -> HashMap<AddressType, AddPathAddressFamily> {
+        self.capabilities()
+            .into_iter()
+            .filter_map(|cap| match cap {
+                BgpCapability::AddPath(add_path) => Some(add_path.address_families()),
+                _ => None,
+            })
+            .flatten()
+            .map(|family| (family.address_type(), family.clone()))
             .collect()
     }
 
