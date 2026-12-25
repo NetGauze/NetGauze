@@ -20,7 +20,6 @@ use futures_util::{FutureExt, SinkExt};
 use netgauze_bgp_pkt::BgpMessage;
 use netgauze_bgp_pkt::capabilities::BgpCapability;
 use netgauze_bgp_pkt::codec::{BgpCodec, BgpCodecDecoderError};
-use netgauze_bgp_pkt::iana::PathAttributeType;
 use netgauze_bgp_pkt::notification::{
     BgpNotificationMessage, FiniteStateMachineError, HoldTimerExpiredError, OpenMessageError,
     UpdateMessageError,
@@ -1245,11 +1244,6 @@ pub(crate) fn handle_update_message<A>(
     update: BgpUpdateMessage,
     parsing_errors: BgpParsingIgnoredErrors,
 ) -> Option<ConnectionEvent<A>> {
-    // RFC 7606 If any of the well-known mandatory attributes are not present in
-    // an UPDATE message, then "treat-as-withdraw" MUST be used. (Note that
-    // [RFC4760] reclassifies NEXT_HOP as what is effectively
-    // discretionary.)
-    let end_of_rib = update.end_of_rib();
     let mut has_origin = false;
     let mut has_asn_path = false;
     let mut has_next_hop = false;
@@ -1271,35 +1265,6 @@ pub(crate) fn handle_update_message<A>(
         }
     }
     let advertises_nlri = !update.nlri().is_empty() || bgp_mp_reach_count > 0;
-    if end_of_rib.is_none() && advertises_nlri && !has_origin {
-        return Some(ConnectionEvent::UpdateMsgErr(
-            UpdateMessageError::MissingWellKnownAttribute {
-                value: vec![PathAttributeType::Origin as u8].into(),
-            },
-        ));
-    }
-    if end_of_rib.is_none() && advertises_nlri && !has_asn_path {
-        return Some(ConnectionEvent::UpdateMsgErr(
-            UpdateMessageError::MissingWellKnownAttribute {
-                value: vec![PathAttributeType::AsPath as u8].into(),
-            },
-        ));
-    }
-    if end_of_rib.is_none()
-        && bgp_mp_reach_count == 0
-        && bgp_mp_unreach_count == 0
-        && !has_next_hop
-        && !update.nlri().is_empty()
-    {
-        // RFC7606: RFC4760 reclassifies NEXT_HOP as what is effectively
-        // discretionary. Complain if BGP-MP is not used and there are
-        // reachable NLRI announced.
-        return Some(ConnectionEvent::UpdateMsgErr(
-            UpdateMessageError::MissingWellKnownAttribute {
-                value: vec![PathAttributeType::NextHop as u8].into(),
-            },
-        ));
-    }
     if bgp_mp_reach_count > 1 || bgp_mp_unreach_count > 1 {
         // RFC7606: If the MP_REACH_NLRI attribute or the MP_UNREACH_NLRI
         // [RFC4760] attribute appears more than once in the UPDATE
@@ -1312,6 +1277,18 @@ pub(crate) fn handle_update_message<A>(
         ));
     }
     let mut treatment = update_treatment(&parsing_errors);
+    // RFC 7606 Section 3.d: If any of the well-known mandatory attributes are
+    // not present in an UPDATE message, then "treat-as-withdraw" MUST be used.
+    // This includes the malformed ones, since they're dropped while parsing.
+    // [RFC4760] reclassifies NEXT_HOP as what is effectively discretionary,
+    // it's needed only if BGP-MP is not used and there are reachable NLRI.
+    let needs_next_hop =
+        !update.nlri().is_empty() && bgp_mp_reach_count == 0 && bgp_mp_unreach_count == 0;
+    let missing_mandatory =
+        advertises_nlri && (!has_origin || !has_asn_path) || needs_next_hop && !has_next_hop;
+    if missing_mandatory && treatment < UpdateTreatment::TreatAsWithdraw {
+        treatment = UpdateTreatment::TreatAsWithdraw;
+    }
     if treatment == UpdateTreatment::TreatAsWithdraw && !advertises_nlri {
         // RFC7606 Section 5.2: without any reachable NLRI, we cannot be
         // confident that the NLRI have been successfully parsed, then "session
