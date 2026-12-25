@@ -96,6 +96,7 @@ fn test_udp_notif_pcap(overwrite: bool, pcap_path: PathBuf) {
     let pcap_reader =
         LegacyPcapReader::new(165536, pcap_file).expect("Couldn't create pcap reader");
     let iter = PcapIter::new(Box::new(pcap_reader));
+    let mut lineno = 1;
     let mut peers = HashMap::new();
     for (src_ip, src_port, dst_ip, dst_port, protocol, value) in iter {
         // The filter for 161 is included because n7-sa1_yang-push.pcap have
@@ -219,6 +220,7 @@ fn test_udp_notif_pcap(overwrite: bool, pcap_path: PathBuf) {
                     \nExpected output file: {json_path:?}",
                 );
                 let expected = lines.next().expect(&err_msg).expect("Error reading");
+                lineno += 1;
 
                 // Compare JSON values to succeed even when key order in string
                 // values differs
@@ -235,6 +237,7 @@ fn test_udp_notif_pcap(overwrite: bool, pcap_path: PathBuf) {
                     \nExpected output file: {decoded_json_path:?}",
                 );
                 let expected = lines.next().expect(&err_msg).expect("Error reading");
+                lineno += 1;
 
                 let expected_json: Result<UdpNotifPacketDecoded, String> =
                     serde_json::from_str(&expected).expect("Failed to parse expected JSON");
@@ -242,5 +245,12 @@ fn test_udp_notif_pcap(overwrite: bool, pcap_path: PathBuf) {
                 assert_eq!(expected_json, decoded);
             }
         }
+    }
+    if let Some(lines) = lines.as_mut() {
+        let path = json_path.display();
+        assert!(
+            lines.next().is_none(),
+            "Unconsumed expected output starting from line {lineno} at file '{path}'"
+        );
     }
 }
