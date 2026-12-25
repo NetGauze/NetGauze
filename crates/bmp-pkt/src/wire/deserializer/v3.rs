@@ -271,7 +271,10 @@ impl<'a> ParseFromWithOneInput<'a, &mut BmpParsingContext> for v3::RouteMonitori
     fn parse(cur: &mut SliceReader<'a>, ctx: &mut BmpParsingContext) -> Result<Self, Self::Error> {
         let peer_header = PeerHeader::parse(cur)?;
         let peer_key = PeerKey::from_peer_header(&peer_header);
-        let bgp_ctx = ctx.entry(peer_key).or_default();
+        let bgp_ctx = ctx
+            .entry(peer_key)
+            .or_default()
+            .get_mut(&peer_header.peer_type());
         bgp_ctx.set_asn4(peer_header.is_asn4());
         let offset = cur.offset();
         let update_message = BgpMessage::parse(cur, bgp_ctx)?;
@@ -498,10 +501,16 @@ impl<'a> ParseFromWithOneInput<'a, &mut BmpParsingContext> for v3::PeerUpNotific
         } else {
             Some(remote_port)
         };
-        let bgp_ctx = ctx.entry(peer_key).or_default();
+        let bgp_ctx = ctx
+            .entry(peer_key)
+            .or_default()
+            .get_mut(&peer_header.peer_type());
         bgp_ctx.set_asn4(peer_header.is_asn4());
         let sent_message = BgpMessage::parse(cur, bgp_ctx)?;
-        let bgp_ctx = ctx.entry(peer_key).or_default();
+        let bgp_ctx = ctx
+            .entry(peer_key)
+            .or_default()
+            .get_mut(&peer_header.peer_type());
         bgp_ctx.set_asn4(peer_header.is_asn4());
         let received_message = BgpMessage::parse(cur, bgp_ctx)?;
         let mut information = Vec::with_capacity(count_tlvs_t16_l16(*cur));
@@ -549,7 +558,10 @@ impl<'a> ParseFromWithOneInput<'a, &mut BmpParsingContext> for v3::PeerDownNotif
         let offset = cur.offset();
         let peer_header = PeerHeader::parse(cur)?;
         let peer_key = PeerKey::from_peer_header(&peer_header);
-        let bgp_ctx = ctx.entry(peer_key).or_default();
+        let bgp_ctx = ctx
+            .entry(peer_key)
+            .or_default()
+            .get_mut(&peer_header.peer_type());
         bgp_ctx.set_asn4(peer_header.is_asn4());
         let reason = v3::PeerDownNotificationReason::parse(cur, bgp_ctx)?;
         let msg = v3::PeerDownNotificationMessage::build(peer_header, reason);
@@ -657,7 +669,10 @@ impl<'a> ParseFromWithOneInput<'a, &mut BmpParsingContext> for v3::RouteMirrorin
     fn parse(cur: &mut SliceReader<'a>, ctx: &mut BmpParsingContext) -> Result<Self, Self::Error> {
         let peer_header = PeerHeader::parse(cur)?;
         let peer_key = PeerKey::from_peer_header(&peer_header);
-        let bgp_ctx = ctx.entry(peer_key).or_default();
+        let bgp_ctx = ctx
+            .entry(peer_key)
+            .or_default()
+            .get_mut(&peer_header.peer_type());
         bgp_ctx.set_asn4(peer_header.is_asn4());
         let mut mirrored = Vec::with_capacity(count_tlvs_t16_l16(*cur));
         while !cur.is_empty() {

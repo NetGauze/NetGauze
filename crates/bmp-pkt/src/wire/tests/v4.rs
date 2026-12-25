@@ -15,7 +15,7 @@
 
 use crate::v4::*;
 use crate::wire::deserializer::v4::*;
-use crate::wire::deserializer::{BmpMessageParsingError, BmpParsingContext};
+use crate::wire::deserializer::{BmpMessageParsingError, BmpParsingContext, BmpPeerParsingContext};
 use crate::wire::serializer::BmpMessageWritingError;
 use crate::wire::serializer::v4::BmpMessageValueWritingError;
 use crate::*;
@@ -393,14 +393,17 @@ fn test_bmp_v4_route_monitoring_without_stateless_parsing() -> Result<(), BmpMes
 
     good_context.add_peer(
         PeerKey::from_peer_header(per_peer_header),
-        BgpParsingContext::new(
-            true,
-            Default::default(),
-            HashMap::from([(AddressType::Ipv4Unicast, true)]),
-            true,
-            true,
-            true,
-            true,
+        BmpPeerParsingContext::new(
+            BgpParsingContext::new(
+                true,
+                Default::default(),
+                HashMap::from([(AddressType::Ipv4Unicast, true)]),
+                true,
+                true,
+                true,
+                true,
+            ),
+            BgpParsingContext::default(),
         ),
     );
 

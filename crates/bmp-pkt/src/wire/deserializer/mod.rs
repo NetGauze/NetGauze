@@ -19,7 +19,7 @@ pub mod v3;
 pub mod v4;
 
 use crate::iana::BmpVersion;
-use crate::{BmpMessage, PeerKey};
+use crate::{BmpMessage, BmpPeerType, PeerKey};
 use netgauze_bgp_pkt::wire::deserializer::BgpParsingContext;
 use netgauze_parse_utils::error::ParseError;
 use netgauze_parse_utils::reader::SliceReader;
@@ -86,11 +86,56 @@ pub enum BmpMessageParsingError {
     BmpV4MessageValueError(#[from] v4::BmpMessageValueParsingError),
 }
 
+/// How to parse the BGP messages of a BMP peer.
+///
+/// What is negotiated in the BGP session can be different for each direction,
+/// and a peer can have routes in both of them.
 #[derive(Debug, Default, Clone)]
-pub struct BmpParsingContext(HashMap<PeerKey, BgpParsingContext>);
+pub struct BmpPeerParsingContext {
+    adj_rib_in: BgpParsingContext,
+    adj_rib_out: BgpParsingContext,
+}
+
+impl BmpPeerParsingContext {
+    pub const fn new(adj_rib_in: BgpParsingContext, adj_rib_out: BgpParsingContext) -> Self {
+        Self {
+            adj_rib_in,
+            adj_rib_out,
+        }
+    }
+
+    /// Also used for Loc-RIB
+    pub const fn adj_rib_in(&self) -> &BgpParsingContext {
+        &self.adj_rib_in
+    }
+
+    pub const fn adj_rib_out(&self) -> &BgpParsingContext {
+        &self.adj_rib_out
+    }
+
+    /// Context for the messages with the given type in the per-peer header
+    pub const fn get_mut(&mut self, peer_type: &BmpPeerType) -> &mut BgpParsingContext {
+        if peer_type.is_adj_rib_out() {
+            &mut self.adj_rib_out
+        } else {
+            &mut self.adj_rib_in
+        }
+    }
+
+    pub const fn adj_rib_in_mut(&mut self) -> &mut BgpParsingContext {
+        &mut self.adj_rib_in
+    }
+
+    pub const fn adj_rib_out_mut(&mut self) -> &mut BgpParsingContext {
+        &mut self.adj_rib_out
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct BmpParsingContext(HashMap<PeerKey, BmpPeerParsingContext>);
 
 impl BmpParsingContext {
-    pub fn new(map: HashMap<PeerKey, BgpParsingContext>) -> Self {
+    pub fn new(map: HashMap<PeerKey, BmpPeerParsingContext>) -> Self {
         Self(map)
     }
 
@@ -98,25 +143,25 @@ impl BmpParsingContext {
         self.len()
     }
 
-    pub fn add_peer(&mut self, peer_key: PeerKey, parsing_context: BgpParsingContext) {
+    pub fn add_peer(&mut self, peer_key: PeerKey, parsing_context: BmpPeerParsingContext) {
         self.insert(peer_key, parsing_context);
     }
 
     pub fn add_default_peer(&mut self, peer_key: PeerKey) {
-        self.add_peer(peer_key, BgpParsingContext::default())
+        self.add_peer(peer_key, BmpPeerParsingContext::default())
     }
 
     pub fn delete_peer(&mut self, peer_key: &PeerKey) {
         self.remove(peer_key);
     }
 
-    pub fn get_peer(&mut self, peer_key: &PeerKey) -> Option<&mut BgpParsingContext> {
+    pub fn get_peer(&mut self, peer_key: &PeerKey) -> Option<&mut BmpPeerParsingContext> {
         self.get_mut(peer_key)
     }
 }
 
 impl Deref for BmpParsingContext {
-    type Target = HashMap<PeerKey, BgpParsingContext>;
+    type Target = HashMap<PeerKey, BmpPeerParsingContext>;
 
     fn deref(&self) -> &Self::Target {
         &self.0

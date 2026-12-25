@@ -15,7 +15,7 @@
 
 use crate::iana::BmpMessageType;
 use crate::wire::deserializer::{BmpParsingContext, count_tlvs_t16_l16};
-use crate::{BmpPeerType, PeerHeader, PeerKey, v3, v4};
+use crate::{PeerHeader, PeerKey, v3, v4};
 use netgauze_bgp_pkt::BgpMessage;
 use netgauze_bgp_pkt::wire::deserializer::capabilities::BgpCapabilityParsingError;
 use netgauze_bgp_pkt::wire::deserializer::{
@@ -177,18 +177,13 @@ impl<'a> ParseFromWithOneInput<'a, &mut BmpParsingContext> for v4::RouteMonitori
         let offset = cur.offset();
         let peer_header = PeerHeader::parse(cur)?;
         let peer_key = PeerKey::from_peer_header(&peer_header);
-        let bgp_ctx = ctx.entry(peer_key).or_default();
+        let bgp_ctx = ctx
+            .entry(peer_key)
+            .or_default()
+            .get_mut(&peer_header.peer_type());
         bgp_ctx.set_asn4(peer_header.is_asn4());
 
-        // Determine if we need to track Adj-RIB-Out based on Peer Type,
-        // which is useful to select ADD-Path behavior for either sending or
-        // receive
-        let adj_rib_out = match peer_header.peer_type() {
-            BmpPeerType::GlobalInstancePeer { adj_rib_out, .. }
-            | BmpPeerType::RdInstancePeer { adj_rib_out, .. }
-            | BmpPeerType::LocalInstancePeer { adj_rib_out, .. } => adj_rib_out,
-            _ => false,
-        };
+        let adj_rib_out = peer_header.peer_type().is_adj_rib_out();
 
         // Context represents what we learnt from the BGP Open
         // We do not want to alter it permanently based on TLVs that are
@@ -375,7 +370,10 @@ impl<'a> ParseFromWithOneInput<'a, &mut BmpParsingContext> for v4::PeerDownNotif
         let offset = cur.offset();
         let peer_header = PeerHeader::parse(cur)?;
         let peer_key = PeerKey::from_peer_header(&peer_header);
-        let bgp_ctx = ctx.entry(peer_key).or_default();
+        let bgp_ctx = ctx
+            .entry(peer_key)
+            .or_default()
+            .get_mut(&peer_header.peer_type());
         bgp_ctx.set_asn4(peer_header.is_asn4());
         let reason = v3::PeerDownNotificationReason::parse(cur, bgp_ctx)?;
         let mut tlvs = Vec::with_capacity(count_tlvs_t16_l16(*cur));
