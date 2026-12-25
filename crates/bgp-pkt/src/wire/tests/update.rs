@@ -431,6 +431,7 @@ fn test_bgp_ls_attribute_does_not_swallow_subsequent_attributes()
                 true,
                 PathAttributeValue::MpReach(MpReach::BgpLs {
                     next_hop: IpAddr::from_str("100.100.100.1").unwrap(),
+                    next_hop_local: None,
                     nlri: Box::new([
                         BgpLsNlri::new(
                             None,

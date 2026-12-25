@@ -997,7 +997,8 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, &HashMap<AddressType, u8>, &HashMap<
                 })
             }
             Ok(addr_type @ AddressType::BgpLs) => {
-                let next_hop = parse_ip_next_hop(&mut mp_buf, addr_type)?;
+                let (next_hop, next_hop_local) =
+                    parse_ip4_or_ipv6_next_hop(&mut mp_buf, addr_type)?;
                 let _ = mp_buf.read_u8()?;
                 let add_path = add_path_map.get(&addr_type).is_some_and(|x| *x);
                 // Not exact-count sized: BgpLsNlri wraps a nested TLV tree
@@ -1011,6 +1012,7 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, &HashMap<AddressType, u8>, &HashMap<
                 }
                 Ok(MpReach::BgpLs {
                     next_hop,
+                    next_hop_local,
                     nlri: nlri.into_boxed_slice(),
                 })
             }

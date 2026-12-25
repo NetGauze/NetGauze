@@ -1114,6 +1114,8 @@ pub enum MpReach {
     BgpLs {
         #[cfg_attr(feature = "fuzz", arbitrary(with = arbitrary_ip))]
         next_hop: IpAddr,
+        #[cfg_attr(feature = "fuzz", arbitrary(with = arbitrary_ext::arbitrary_option(crate::arbitrary_ipv6)))]
+        next_hop_local: Option<Ipv6Addr>,
         nlri: Box<[BgpLsNlri]>,
     },
     BgpLsVpn {
@@ -1602,6 +1604,7 @@ mod tests {
         };
         let bgp_ls = MpReach::BgpLs {
             next_hop: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
+            next_hop_local: None,
             nlri: Box::new([]),
         };
         let bgp_ls_vpn = MpReach::BgpLsVpn {

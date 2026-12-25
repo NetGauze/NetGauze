@@ -66,6 +66,7 @@ fn test_wire() -> Result<(), PathAttributeWritingError> {
         true,
         PathAttributeValue::MpReach(MpReach::BgpLs {
             next_hop: IpAddr::V6(Ipv6Addr::from_str("2001:db8:1::1").unwrap()),
+            next_hop_local: None,
             nlri: Box::new([
                 BgpLsNlri::new(
                     None,
@@ -267,6 +268,7 @@ pub fn test_bgp_ls_mp_reach() -> Result<(), MpReachWritingError> {
 
     let good = MpReach::BgpLs {
         next_hop: IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)),
+        next_hop_local: None,
         nlri: Box::new([ls_nlri.clone(), ls_nlri.clone(), ls_nlri]),
     };
 
