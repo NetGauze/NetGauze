@@ -52,6 +52,8 @@ use crate::wire::deserializer::{BgpMessageParsingError, BgpParsingContext};
 use crate::wire::serializer::BgpMessageWritingError;
 use crate::{BgpMessage, BgpNotificationMessage, BgpOpenMessage, BgpRouteRefreshMessage};
 
+#[cfg(feature = "codec")]
+mod add_path;
 mod bgp_ls;
 mod capabilities;
 mod community;
