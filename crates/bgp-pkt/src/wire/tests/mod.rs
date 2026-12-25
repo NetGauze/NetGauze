@@ -56,6 +56,7 @@ mod bgp_ls;
 mod capabilities;
 mod community;
 mod keepalive;
+mod multiple_labels;
 mod nlri;
 mod notification;
 mod open;
