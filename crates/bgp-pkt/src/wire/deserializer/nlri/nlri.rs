@@ -223,20 +223,17 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, bool, u8> for Ipv4MplsVpnUnicastAddr
         };
         let offset = cur.offset();
         let prefix_len = cur.read_u8()?;
-        let prefix_bytes = if prefix_len > u8::MAX - 7 {
-            u8::MAX
-        } else {
-            prefix_len.div_ceil(8)
-        };
+        let prefix_bytes = prefix_len.div_ceil(8);
         // consuming only the bytes specified by the prefix length field, since
         // MPLS stack is read until the last bit is set.
         let mut prefix_buf = cur.take_slice(prefix_bytes as usize)?;
         let label_stack =
             parse_mpls_label_stack(&mut prefix_buf, is_unreach, multiple_labels_limit)?;
         let rd = RouteDistinguisher::parse(&mut prefix_buf)?;
-        let read_prefix = RD_LEN * 8 + label_stack.len() as u8 * MPLS_LABEL_LEN_BITS;
         // Check subtraction operation is safe first
-        let remainder_prefix_len = match prefix_len.checked_sub(read_prefix) {
+        let remainder_prefix_len = match strip_label_stack_len(prefix_len, &label_stack)
+            .and_then(|len| len.checked_sub(RD_LEN * 8))
+        {
             None => {
                 return Err(Ipv4MplsVpnUnicastAddressParsingError::InvalidLength {
                     offset,
@@ -300,20 +297,17 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, bool, u8> for Ipv6MplsVpnUnicastAddr
         };
         let offset = cur.offset();
         let prefix_len = cur.read_u8()?;
-        let prefix_bytes = if prefix_len > u8::MAX - 7 {
-            u8::MAX
-        } else {
-            prefix_len.div_ceil(8)
-        };
+        let prefix_bytes = prefix_len.div_ceil(8);
         // consuming only the bytes specified by the prefix length field, since
         // MPLS stack is read until the last bit is set.
         let mut prefix_buf = cur.take_slice(prefix_bytes as usize)?;
         let label_stack =
             parse_mpls_label_stack(&mut prefix_buf, is_unreach, multiple_labels_limit)?;
         let rd = RouteDistinguisher::parse(&mut prefix_buf)?;
-        let read_prefix = RD_LEN * 8 + label_stack.len() as u8 * MPLS_LABEL_LEN_BITS;
         // Check subtraction operation is safe first
-        let remainder_prefix_len = match prefix_len.checked_sub(read_prefix) {
+        let remainder_prefix_len = match strip_label_stack_len(prefix_len, &label_stack)
+            .and_then(|len| len.checked_sub(RD_LEN * 8))
+        {
             None => {
                 return Err(Ipv6MplsVpnUnicastAddressParsingError::InvalidLength {
                     offset,
@@ -1107,21 +1101,16 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, bool, u8> for Ipv4NlriMplsLabelsAddr
             None
         };
         let offset = cur.offset();
-        let mut prefix_len = cur.read_u8()?;
-        let prefix_bytes = if prefix_len > u8::MAX - 7 {
-            u8::MAX
-        } else {
-            prefix_len.div_ceil(8)
-        };
+        let nlri_len = cur.read_u8()?;
+        let prefix_bytes = nlri_len.div_ceil(8);
         let mut nlri_buf = cur.take_slice(prefix_bytes as usize)?;
         let label_stack = parse_mpls_label_stack(&mut nlri_buf, is_unreach, multiple_labels_limit)?;
-        if prefix_len < MPLS_LABEL_LEN_BITS * label_stack.len() as u8 {
+        let Some(prefix_len) = strip_label_stack_len(nlri_len, &label_stack) else {
             return Err(Ipv4NlriMplsLabelsAddressParsingError::InvalidLength {
                 offset,
-                len: prefix_len,
+                len: nlri_len,
             });
-        }
-        prefix_len -= MPLS_LABEL_LEN_BITS * label_stack.len() as u8;
+        };
         let offset = cur.offset();
         let prefix = <Ipv4Net as ParseFromWithTwoInputs<'_, _, _>>::parse(
             &mut nlri_buf,
@@ -1176,21 +1165,16 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, bool, u8> for Ipv6NlriMplsLabelsAddr
             None
         };
         let offset = cur.offset();
-        let mut prefix_len = cur.read_u8()?;
-        let prefix_bytes = if prefix_len > u8::MAX - 7 {
-            u8::MAX
-        } else {
-            prefix_len.div_ceil(8)
-        };
+        let nlri_len = cur.read_u8()?;
+        let prefix_bytes = nlri_len.div_ceil(8);
         let mut nlri_buf = cur.take_slice(prefix_bytes as usize)?;
         let label_stack = parse_mpls_label_stack(&mut nlri_buf, is_unreach, multiple_labels_limit)?;
-        if prefix_len < MPLS_LABEL_LEN_BITS * label_stack.len() as u8 {
+        let Some(prefix_len) = strip_label_stack_len(nlri_len, &label_stack) else {
             return Err(Ipv6NlriMplsLabelsAddressParsingError::InvalidLength {
                 offset,
-                len: prefix_len,
+                len: nlri_len,
             });
-        }
-        prefix_len -= MPLS_LABEL_LEN_BITS * label_stack.len() as u8;
+        };
         let prefix = <Ipv6Net as ParseFromWithTwoInputs<'_, _, _>>::parse(
             &mut nlri_buf,
             prefix_len,
@@ -1206,6 +1190,16 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, bool, u8> for Ipv6NlriMplsLabelsAddr
             ),
         }
     }
+}
+
+/// Bits left in an NLRI of `nlri_len` bits after its label stack, or `None` if
+/// the label stack is longer than the NLRI.
+#[inline]
+fn strip_label_stack_len(nlri_len: u8, label_stack: &[MplsLabel]) -> Option<u8> {
+    let labels_len = u8::try_from(label_stack.len())
+        .ok()?
+        .checked_mul(MPLS_LABEL_LEN_BITS)?;
+    nlri_len.checked_sub(labels_len)
 }
 
 /// Counts how many labels a label stack contains, without allocating,
