@@ -1289,9 +1289,9 @@ pub(crate) fn handle_update_message<A>(
     // not present in an UPDATE message, then "treat-as-withdraw" MUST be used.
     // This includes the malformed ones, since they're dropped while parsing.
     // [RFC4760] reclassifies NEXT_HOP as what is effectively discretionary,
-    // it's needed only if BGP-MP is not used and there are reachable NLRI.
-    let needs_next_hop =
-        !update.nlri().is_empty() && bgp_mp_reach_count == 0 && bgp_mp_unreach_count == 0;
+    // it's needed only for the prefixes in the NLRI field: MP_REACH_NLRI has
+    // its own next hop, and it's not used for them.
+    let needs_next_hop = !update.nlri().is_empty();
     let missing_mandatory =
         advertises_nlri && (!has_origin || !has_asn_path) || needs_next_hop && !has_next_hop;
     if missing_mandatory && treatment < UpdateTreatment::TreatAsWithdraw {
