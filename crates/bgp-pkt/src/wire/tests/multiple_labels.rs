@@ -72,6 +72,28 @@ fn test_capability() -> Result<(), BGPCapabilityWritingError> {
     Ok(())
 }
 
+/// Only the tuples with an unknown address family are ignored
+#[test]
+fn test_capability_unknown_address_family() {
+    let wire = [
+        0x08, 0x14, // multiple labels
+        0xff, 0xf0, 4, 2, // undefined AFI
+        0, 1, 4, 3, // IPv4 labeled unicast
+        0, 1, 200, 2, // undefined SAFI
+        0, 1, 70, 2, // IPv4 EVPN, not a valid pair
+        0, 2, 128, 4, // IPv6 VPN
+    ];
+    let expected = BgpCapability::MultipleLabels(Box::new([
+        MultipleLabel::new(AddressType::Ipv4NlriMplsLabels, 3),
+        MultipleLabel::new(AddressType::Ipv6MplsLabeledVpn, 4),
+    ]));
+    test_parsed_completely_bytes_reader(&wire, &expected);
+    test_parsed_completely_bytes_reader(
+        &[0x08, 0x04, 0, 1, 200, 2],
+        &BgpCapability::MultipleLabels(Box::new([])),
+    );
+}
+
 /// The capability must not consume the one following it, and the lengths in the
 /// open message must match what is written.
 #[test]
