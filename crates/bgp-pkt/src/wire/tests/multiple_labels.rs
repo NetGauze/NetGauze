@@ -432,3 +432,147 @@ fn test_limits() {
     );
     assert_eq!(open.multiple_labels(), expected);
 }
+
+#[cfg(feature = "codec")]
+mod codec {
+    use super::*;
+    use crate::BgpMessage;
+    use crate::codec::BgpCodec;
+    use crate::path_attribute::{AsPath, LocalPreference, Origin};
+    use bytes::BytesMut;
+    use tokio_util::codec::{Decoder, Encoder};
+
+    fn open(count: Option<u8>) -> BgpMessage {
+        let mut capabilities = vec![BgpCapability::FourOctetAs(FourOctetAsCapability::new(
+            65001,
+        ))];
+        if let Some(count) = count {
+            capabilities.push(BgpCapability::MultipleLabels(Box::new([
+                MultipleLabel::new(AddressType::Ipv4NlriMplsLabels, count),
+            ])));
+        }
+        BgpMessage::Open(BgpOpenMessage::new(
+            65001,
+            180,
+            Ipv4Addr::new(10, 0, 0, 1),
+            vec![BgpOpenMessageParameter::Capabilities(
+                capabilities.into_boxed_slice(),
+            )],
+        ))
+    }
+
+    /// Update captured from ExaBGP binding 10.0.0.0/8 to labels 100 and 200
+    const UPDATE: [u8; 57] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0x00, 0x39, 0x02, 0x00, 0x00, 0x00, 0x22, 0x80, 0x0e, 0x11, 0x00, 0x01, 0x04, 0x04,
+        0x0a, 0x0a, 0x0a, 0x0a, 0x00, 0x38, 0x00, 0x06, 0x40, 0x00, 0x0c, 0x81, 0x0a, 0x40, 0x01,
+        0x01, 0x00, 0x40, 0x02, 0x00, 0x40, 0x05, 0x04, 0x00, 0x00, 0x00, 0x64,
+    ];
+
+    /// What is expected from [UPDATE] for the given number of labels: without
+    /// the capability, the second label is read as part of the prefix.
+    fn update(labels: usize) -> BgpMessage {
+        let (labels, prefix) = if labels == 1 {
+            (vec![MplsLabel::new(LABEL_100)], "0.12.129.10/32")
+        } else {
+            (
+                vec![MplsLabel::new(LABEL_100), MplsLabel::new(LABEL_200_BOTTOM)],
+                "10.0.0.0/8",
+            )
+        };
+        let mp_reach = MpReach::Ipv4NlriMplsLabels {
+            next_hop: Ipv4Addr::new(10, 10, 10, 10).into(),
+            next_hop_local: None,
+            nlri: Box::new([Ipv4NlriMplsLabelsAddress::from(
+                None,
+                labels,
+                Ipv4Net::from_str(prefix).unwrap(),
+            )
+            .unwrap()]),
+        };
+        let attributes = [
+            (true, false, PathAttributeValue::MpReach(mp_reach)),
+            (false, true, PathAttributeValue::Origin(Origin::IGP)),
+            (
+                false,
+                true,
+                PathAttributeValue::AsPath(AsPath::As4PathSegments(Box::new([]))),
+            ),
+            (
+                false,
+                true,
+                PathAttributeValue::LocalPreference(LocalPreference::new(100)),
+            ),
+        ];
+        BgpMessage::Update(BgpUpdateMessage::new(
+            vec![],
+            attributes
+                .into_iter()
+                .map(|(optional, transitive, value)| {
+                    PathAttribute::from(optional, transitive, false, false, value).unwrap()
+                })
+                .collect::<Vec<_>>(),
+            vec![],
+        ))
+    }
+
+    fn decode_update(codec: &mut BgpCodec) -> Option<BgpMessage> {
+        codec
+            .decode(&mut BytesMut::from(&UPDATE[..]))
+            .unwrap()
+            .map(|(msg, _)| msg)
+    }
+
+    fn receive(codec: &mut BgpCodec, msg: BgpMessage) {
+        let mut buf = BytesMut::new();
+        BgpCodec::new(true).encode(msg, &mut buf).unwrap();
+        assert!(matches!(codec.decode(&mut buf), Ok(Some(_))));
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn test_negotiation() {
+        // (count we send, count the peer sends, labels in the update)
+        let cases = [
+            (Some(3), Some(16), 2),
+            // the count of the peer limits what we send, not what we receive
+            (Some(3), Some(2), 2),
+            // not advertised by both
+            (Some(3), None, 1),
+            (None, Some(3), 1),
+            (Some(1), Some(3), 1),
+        ];
+        for (sent, received, expected) in cases {
+            // the open messages could be exchanged in any order
+            let mut codec = BgpCodec::new(true);
+            codec.encode(open(sent), &mut BytesMut::new()).unwrap();
+            receive(&mut codec, open(received));
+            assert_eq!(
+                decode_update(&mut codec),
+                Some(update(expected)),
+                "{sent:?} {received:?}"
+            );
+
+            let mut codec = BgpCodec::new(true);
+            receive(&mut codec, open(received));
+            codec.encode(open(sent), &mut BytesMut::new()).unwrap();
+            assert_eq!(
+                decode_update(&mut codec),
+                Some(update(expected)),
+                "{sent:?} {received:?}"
+            );
+        }
+    }
+
+    /// Only the messages of the peer are observed, such as in a packet capture
+    #[test]
+    fn test_one_direction() {
+        let mut codec = BgpCodec::new(true);
+        receive(&mut codec, open(Some(2)));
+        assert_eq!(decode_update(&mut codec), Some(update(2)));
+
+        let mut codec = BgpCodec::new(true);
+        receive(&mut codec, open(None));
+        assert_eq!(decode_update(&mut codec), Some(update(1)));
+    }
+}
