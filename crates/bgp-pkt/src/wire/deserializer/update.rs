@@ -16,20 +16,14 @@
 //! Deserializer for BGP Update message
 
 use crate::BgpUpdateMessage;
+use crate::iana::PathAttributeType;
 use crate::nlri::{Ipv4Unicast, Ipv4UnicastAddress};
 use crate::notification::UpdateMessageError;
 use crate::path_attribute::PathAttribute;
 use crate::wire::deserializer::BgpParsingContext;
-use crate::wire::deserializer::community::{
-    CommunityParsingError, ExtendedCommunityIpv6ParsingError, ExtendedCommunityParsingError,
-};
 use crate::wire::deserializer::path_attribute::{
-    AS2_AGGREGATOR_LEN, AS4_AGGREGATOR_LEN, ATOMIC_AGGREGATE_LEN, AggregatorParsingError,
-    AsPathParsingError, AtomicAggregateParsingError, CommunitiesParsingError,
-    EXTENDED_LENGTH_PATH_ATTRIBUTE_MASK, ExtendedCommunitiesIpv6ParsingError,
-    ExtendedCommunitiesParsingError, LOCAL_PREFERENCE_LEN, LocalPreferenceParsingError,
-    MULTI_EXIT_DISCRIMINATOR_LEN, MultiExitDiscriminatorParsingError, NEXT_HOP_LEN,
-    NextHopParsingError, OriginParsingError, PathAttributeParsingError,
+    EXTENDED_LENGTH_PATH_ATTRIBUTE_MASK, LOCAL_PREFERENCE_LEN, MULTI_EXIT_DISCRIMINATOR_LEN,
+    NEXT_HOP_LEN, OriginParsingError, PathAttributeParsingError,
 };
 use ipnet::Ipv4Net;
 use netgauze_iana::address_family::AddressType;
@@ -134,7 +128,7 @@ fn parse_nlri<'a>(
 }
 
 /// Counts path attributes in a buffer without parsing their values,
-/// mirroring [`advance_attr_buffer`]'s header framing, so the real parsing
+/// mirroring [skip_path_attribute]'s header framing, so the real parsing
 /// loop can size its `Vec::with_capacity` exactly instead of guessing from
 /// a flat minimum-size heuristic.
 ///
@@ -174,45 +168,33 @@ fn count_path_attributes(mut cur: SliceReader<'_>) -> usize {
     }
 }
 
+/// Move the reader past one path attribute regardless of its value.
+///
+/// If the attribute claims to be longer than what is left in the buffer, then
+/// its length cannot be right. NEXT_HOP, MULTI_EXIT_DISC, and LOCAL_PREF are
+/// skipped by their well-known length instead, and the others cannot be
+/// skipped.
 #[inline]
-fn advance_attr_buffer<'a>(
-    path_attributes_buf: &mut SliceReader<'a>,
-) -> Result<SliceReader<'a>, BgpUpdateMessageParsingError> {
-    let attributes = path_attributes_buf.read_u8()?;
-    let _code = path_attributes_buf.read_u8()?;
+fn skip_path_attribute(cur: &mut SliceReader<'_>) -> Result<(), ParseError> {
+    let attributes = cur.read_u8()?;
+    let code = cur.read_u8()?;
     let extended_length =
         attributes & EXTENDED_LENGTH_PATH_ATTRIBUTE_MASK == EXTENDED_LENGTH_PATH_ATTRIBUTE_MASK;
-    let buf = if extended_length {
-        let len = path_attributes_buf.read_u16_be()?;
-        path_attributes_buf.take_slice(len as usize)?
+    let mut len = if extended_length {
+        cur.read_u16_be()? as usize
     } else {
-        let len = path_attributes_buf.read_u8()?;
-        path_attributes_buf.take_slice(len as usize)?
+        cur.read_u8()? as usize
     };
-    Ok(buf)
-}
-
-/// Length is for value length only (not counting attribute type and extra byte
-/// for extended length)
-#[inline]
-fn advance_attr_buffer_fixed<'a>(
-    length: usize,
-    path_attributes_buf: &mut SliceReader<'a>,
-) -> Result<SliceReader<'a>, BgpUpdateMessageParsingError> {
-    let attributes = path_attributes_buf.read_u8()?;
-    let extended_length =
-        attributes & EXTENDED_LENGTH_PATH_ATTRIBUTE_MASK == EXTENDED_LENGTH_PATH_ATTRIBUTE_MASK;
-    if extended_length {
-        // extra one for path attribute type
-        // extra two for extended length
-        let buf = path_attributes_buf.take_slice(length + 3)?;
-        Ok(buf)
-    } else {
-        // extra one for path attribute type
-        // extra one for length
-        let buf = path_attributes_buf.take_slice(length + 2)?;
-        Ok(buf)
+    if len > cur.remaining() {
+        len = match PathAttributeType::try_from(code) {
+            Ok(PathAttributeType::NextHop) => NEXT_HOP_LEN as usize,
+            Ok(PathAttributeType::MultiExitDiscriminator) => MULTI_EXIT_DISCRIMINATOR_LEN as usize,
+            Ok(PathAttributeType::LocalPreference) => LOCAL_PREFERENCE_LEN as usize,
+            _ => len,
+        };
     }
+    cur.take_slice(len)?;
+    Ok(())
 }
 
 impl<'a> ParseFromWithOneInput<'a, &mut BgpParsingContext> for BgpUpdateMessage {
@@ -229,24 +211,33 @@ impl<'a> ParseFromWithOneInput<'a, &mut BgpParsingContext> for BgpUpdateMessage 
         let mut path_attributes_buf = cur.take_slice(len as usize)?;
         let mut path_attributes = Vec::with_capacity(count_path_attributes(path_attributes_buf));
         while !path_attributes_buf.is_empty() {
-            match PathAttribute::parse(&mut path_attributes_buf, &mut *ctx) {
+            let mut next_buf = path_attributes_buf;
+            match PathAttribute::parse(&mut next_buf, &mut *ctx) {
                 Ok(element) => {
                     path_attributes.push(element);
+                    path_attributes_buf = next_buf;
                 }
-                Err(error) => match error {
-                    PathAttributeParsingError::Parse(parse_error) => {
-                        return Err(BgpUpdateMessageParsingError::Parse(parse_error));
+                Err(err) => {
+                    if ctx.fail_on_malformed_path_attr {
+                        return Err(match err {
+                            PathAttributeParsingError::Parse(err) => err.into(),
+                            err => err.into(),
+                        });
                     }
-                    err => {
-                        if ctx.fail_on_malformed_path_attr {
-                            return Err(BgpUpdateMessageParsingError::PathAttributeError(err));
-                        } else {
-                            handle_path_error(&mut path_attributes_buf, ctx, &err)?;
-                            ctx.parsing_errors.path_attr_errors.push(err);
-                        }
+                    // The error could have been raised anywhere in the
+                    // attribute, resume from the one after it.
+                    let skipped = skip_path_attribute(&mut path_attributes_buf);
+                    ctx.parsing_errors.path_attr_errors.push(err);
+                    if let Err(err) = skipped {
+                        // RFC 7606 Section 4: when an attribute exceeds the
+                        // Total Attribute Length, "treat-as-withdraw" MUST be
+                        // used whatever the attribute is, and the NLRI is
+                        // still located by the Total Attribute Length.
+                        ctx.parsing_errors.path_attr_errors.push(err.into());
+                        break;
                     }
-                },
-            };
+                }
+            }
         }
         let nlri_vec = parse_nlri(cur, add_path, true, ctx)?;
         Ok(BgpUpdateMessage::new(
@@ -255,112 +246,6 @@ impl<'a> ParseFromWithOneInput<'a, &mut BgpParsingContext> for BgpUpdateMessage 
             nlri_vec,
         ))
     }
-}
-
-fn handle_path_error<'a>(
-    path_attributes_buf: &mut SliceReader<'a>,
-    ctx: &mut BgpParsingContext,
-    path_attr_error: &PathAttributeParsingError,
-) -> Result<SliceReader<'a>, BgpUpdateMessageParsingError> {
-    let buf = match path_attr_error {
-        PathAttributeParsingError::Parse(error)
-        | PathAttributeParsingError::OriginError(OriginParsingError::Parse(error))
-        | PathAttributeParsingError::AsPathError(AsPathParsingError::Parse(error))
-        | PathAttributeParsingError::NextHopError(NextHopParsingError::Parse(error))
-        | PathAttributeParsingError::MultiExitDiscriminatorError(
-            MultiExitDiscriminatorParsingError::Parse(error),
-        )
-        | PathAttributeParsingError::LocalPreferenceError(LocalPreferenceParsingError::Parse(
-            error,
-        ))
-        | PathAttributeParsingError::AtomicAggregateError(AtomicAggregateParsingError::Parse(
-            error,
-        ))
-        | PathAttributeParsingError::AggregatorError(AggregatorParsingError::Parse(error))
-        | PathAttributeParsingError::CommunitiesError(CommunitiesParsingError::Parse(error))
-        | PathAttributeParsingError::CommunitiesError(CommunitiesParsingError::CommunityError(
-            CommunityParsingError::Parse(error),
-        ))
-        | PathAttributeParsingError::ExtendedCommunitiesError(
-            ExtendedCommunitiesParsingError::Parse(error),
-        )
-        | PathAttributeParsingError::ExtendedCommunitiesError(
-            ExtendedCommunitiesParsingError::ExtendedCommunityError(
-                ExtendedCommunityParsingError::Parse(error),
-            ),
-        )
-        | PathAttributeParsingError::ExtendedCommunitiesErrorIpv6(
-            ExtendedCommunitiesIpv6ParsingError::Parse(error),
-        )
-        | PathAttributeParsingError::ExtendedCommunitiesErrorIpv6(
-            ExtendedCommunitiesIpv6ParsingError::ExtendedCommunityIpv6Error(
-                ExtendedCommunityIpv6ParsingError::Parse(error),
-            ),
-        ) => {
-            return Err(BgpUpdateMessageParsingError::Parse(*error));
-        }
-        PathAttributeParsingError::OriginError(_) => path_attributes_buf.take_slice(0)?,
-        PathAttributeParsingError::AsPathError(_) => path_attributes_buf.take_slice(0)?,
-        PathAttributeParsingError::NextHopError(NextHopParsingError::InvalidNextHopLength {
-            ..
-        }) => path_attributes_buf.take_slice(NEXT_HOP_LEN as usize)?,
-        PathAttributeParsingError::MultiExitDiscriminatorError(
-            MultiExitDiscriminatorParsingError::InvalidLength { .. },
-        ) => path_attributes_buf.take_slice(MULTI_EXIT_DISCRIMINATOR_LEN as usize)?,
-        PathAttributeParsingError::LocalPreferenceError(
-            LocalPreferenceParsingError::InvalidLength { .. },
-        ) => path_attributes_buf.take_slice(LOCAL_PREFERENCE_LEN as usize)?,
-        PathAttributeParsingError::AtomicAggregateError(
-            AtomicAggregateParsingError::InvalidLength { .. },
-        ) => path_attributes_buf.take_slice(ATOMIC_AGGREGATE_LEN as usize)?,
-        PathAttributeParsingError::AggregatorError(AggregatorParsingError::InvalidLength {
-            ..
-        }) => {
-            let size = if ctx.asn4 {
-                AS4_AGGREGATOR_LEN
-            } else {
-                AS2_AGGREGATOR_LEN
-            };
-            path_attributes_buf.take_slice(size as usize)?
-        }
-        // we cannot skip communities parsing errors
-        // PathAttributeParsingError::CommunitiesError(_) => {
-        // }
-        PathAttributeParsingError::ExtendedCommunitiesError(_) => {
-            advance_attr_buffer(path_attributes_buf)?
-        }
-        PathAttributeParsingError::ExtendedCommunitiesErrorIpv6(_) => {
-            advance_attr_buffer(path_attributes_buf)?
-        }
-        PathAttributeParsingError::LargeCommunitiesError(_) => {
-            advance_attr_buffer(path_attributes_buf)?
-        }
-        PathAttributeParsingError::OriginatorError(_) => {
-            advance_attr_buffer_fixed(4usize, path_attributes_buf)?
-        }
-        PathAttributeParsingError::ClusterListError(_) => advance_attr_buffer(path_attributes_buf)?,
-        PathAttributeParsingError::MpReachErrorError(_) => {
-            advance_attr_buffer(path_attributes_buf)?
-        }
-        PathAttributeParsingError::MpUnreachErrorError(_) => {
-            advance_attr_buffer(path_attributes_buf)?
-        }
-        PathAttributeParsingError::OnlyToCustomerError(_) => {
-            advance_attr_buffer(path_attributes_buf)?
-        }
-        PathAttributeParsingError::AigpError(_) => advance_attr_buffer(path_attributes_buf)?,
-        PathAttributeParsingError::UnknownAttributeError(_) => {
-            advance_attr_buffer(path_attributes_buf)?
-        }
-        PathAttributeParsingError::InvalidPathAttribute { .. } => {
-            advance_attr_buffer(path_attributes_buf)?
-        }
-        PathAttributeParsingError::BgpLsError(_) => advance_attr_buffer(path_attributes_buf)?,
-        PathAttributeParsingError::SegmentIdentifierParsingError(_) => {
-            advance_attr_buffer(path_attributes_buf)?
-        }
-    };
-    Ok(buf)
 }
 
 impl From<BgpUpdateMessageParsingError> for UpdateMessageError {
