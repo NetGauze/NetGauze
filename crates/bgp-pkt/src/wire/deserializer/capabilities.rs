@@ -861,7 +861,18 @@ fn parse_multiple_labels(
     let mut labels_buf = cur.take_slice(length as usize)?;
     let mut labels = Vec::with_capacity((length / MULTIPLE_LABEL_LENGTH) as usize);
     while !labels_buf.is_empty() {
-        labels.push(MultipleLabel::parse(&mut labels_buf)?);
+        let mut label_buf = labels_buf.take_slice(MULTIPLE_LABEL_LENGTH as usize)?;
+        match MultipleLabel::parse(&mut label_buf) {
+            Ok(label) => labels.push(label),
+            // The peer can support more address families than we do, that must
+            // not affect the ones we have in common.
+            Err(
+                MultipleLabelParsingError::UndefinedAddressFamily { .. }
+                | MultipleLabelParsingError::UndefinedSubsequentAddressFamily { .. }
+                | MultipleLabelParsingError::AddressTypeError { .. },
+            ) => {}
+            Err(err) => return Err(err),
+        }
     }
     Ok(labels.into_boxed_slice())
 }
