@@ -14,14 +14,13 @@
 // limitations under the License.
 
 #![no_main]
-#![allow(clippy::type_complexity)]
 
 use std::collections::HashMap;
 
 use libfuzzer_sys::fuzz_target;
 
 use netgauze_bgp_pkt::wire::deserializer::BgpParsingContext;
-use netgauze_bmp_pkt::wire::deserializer::BmpParsingContext;
+use netgauze_bmp_pkt::wire::deserializer::{BmpParsingContext, BmpPeerParsingContext};
 use netgauze_bmp_pkt::{BmpMessage, PeerKey};
 use netgauze_iana::address_family::AddressType;
 use netgauze_parse_utils::reader::SliceReader;
@@ -29,51 +28,50 @@ use netgauze_parse_utils::traits::ParseFromWithOneInput;
 
 // We don't pass BgpParsingContext as fuzzed input since we don't want to
 // generate BgpParsingContext::parsing_errors.
+type BgpContextParams = (
+    bool,
+    HashMap<AddressType, u8>,
+    HashMap<AddressType, bool>,
+    bool,
+    bool,
+    bool,
+    bool,
+);
+
+fn bgp_context(params: BgpContextParams) -> BgpParsingContext {
+    let (
+        asn4,
+        multiple_labels,
+        add_path,
+        fail_on_non_unicast_withdraw_nlri,
+        fail_on_non_unicast_update_nlri,
+        fail_on_capability_error,
+        fail_on_malformed_path_attr,
+    ) = params;
+    BgpParsingContext::new(
+        asn4,
+        multiple_labels,
+        add_path,
+        fail_on_non_unicast_withdraw_nlri,
+        fail_on_non_unicast_update_nlri,
+        fail_on_capability_error,
+        fail_on_malformed_path_attr,
+    )
+}
+
 fuzz_target!(|data: (
     &[u8],
-    HashMap<
-        PeerKey,
-        (
-            bool,
-            HashMap<AddressType, u8>,
-            HashMap<AddressType, bool>,
-            bool,
-            bool,
-            bool,
-            bool
-        ),
-    >,
+    HashMap<PeerKey, (BgpContextParams, BgpContextParams)>,
 )| {
     let (buf, ctx_params) = data;
     let ctx = ctx_params
-        .iter()
-        .map(
-            |(
-                k,
-                (
-                    asn4,
-                    multiple_labels,
-                    add_path,
-                    fail_on_non_unicast_withdraw_nlri,
-                    fail_on_non_unicast_update_nlri,
-                    fail_on_capability_error,
-                    fail_on_malformed_path_attr,
-                ),
-            )| {
-                (
-                    *k,
-                    BgpParsingContext::new(
-                        *asn4,
-                        multiple_labels.clone(),
-                        add_path.clone(),
-                        *fail_on_non_unicast_withdraw_nlri,
-                        *fail_on_non_unicast_update_nlri,
-                        *fail_on_capability_error,
-                        *fail_on_malformed_path_attr,
-                    ),
-                )
-            },
-        )
+        .into_iter()
+        .map(|(peer_key, (adj_rib_in, adj_rib_out))| {
+            (
+                peer_key,
+                BmpPeerParsingContext::new(bgp_context(adj_rib_in), bgp_context(adj_rib_out)),
+            )
+        })
         .collect();
     let mut ctx = BmpParsingContext::new(ctx);
     let mut cur = SliceReader::new(buf);
