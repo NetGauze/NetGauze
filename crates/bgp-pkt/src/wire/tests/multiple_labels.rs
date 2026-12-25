@@ -250,3 +250,55 @@ fn test_withdraw_compatibility_field() {
         }
     }
 }
+
+#[test]
+fn test_label_stack() -> Result<(), Ipv4NlriMplsLabelsAddressWritingError> {
+    let good_wire = [0x38, 0x00, 0x06, 0x40, 0x00, 0x0c, 0x81, 0x0a];
+    let good = Ipv4NlriMplsLabelsAddress::from(
+        None,
+        vec![MplsLabel::new(LABEL_100), MplsLabel::new(LABEL_200_BOTTOM)],
+        Ipv4Net::from_str("10.0.0.0/8").unwrap(),
+    )
+    .unwrap();
+    for limit in [2, 3, u8::MAX] {
+        test_parsed_completely_with_three_inputs_bytes_reader(
+            &good_wire, false, false, limit, &good,
+        );
+    }
+    test_write(&good, &good_wire)?;
+    Ok(())
+}
+
+/// Without the capability there's one label and the S bit is ignored
+#[test]
+fn test_single_label_ignores_bottom_of_stack() {
+    let wire = [0x20, 0x00, 0x06, 0x40, 0x0a];
+    let good = Ipv4NlriMplsLabelsAddress::from(
+        None,
+        vec![MplsLabel::new(LABEL_100)],
+        Ipv4Net::from_str("10.0.0.0/8").unwrap(),
+    )
+    .unwrap();
+    test_parsed_completely_with_three_inputs_bytes_reader(&wire, false, false, 1, &good);
+}
+
+/// The third label must not be read as the prefix `0.18.193.10/32`
+#[test]
+fn test_label_stack_limit_exceeded() {
+    let wire = [
+        0x50, 0x00, 0x06, 0x40, 0x00, 0x0c, 0x80, 0x00, 0x12, 0xc1, 0x0a,
+    ];
+    let error = Ipv4NlriMplsLabelsAddressParsingError::MplsLabelError(
+        MplsLabelParsingError::LabelStackLimitExceeded {
+            offset: 1,
+            limit: 2,
+        },
+    );
+    test_parse_error_with_three_inputs_bytes_reader::<
+        Ipv4NlriMplsLabelsAddress,
+        bool,
+        bool,
+        u8,
+        Ipv4NlriMplsLabelsAddressParsingError,
+    >(&wire, false, false, 2, &error);
+}
