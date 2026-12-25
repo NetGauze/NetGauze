@@ -478,11 +478,6 @@ jobs:
             strip_command: false # strip command not available on Windows
             dist_and_arch: x86_64-windows-latest.exe # used just for naming the binary
           - os: macos-latest
-            target: x86_64-apple-darwin
-            binary_name: netgauze-pcap-decoder
-            strip_command: true
-            dist_and_arch: x86_64-apple-latest # used just for naming the binary
-          - os: macos-latest
             target: aarch64-apple-darwin
             binary_name: netgauze-pcap-decoder
             strip_command: true
