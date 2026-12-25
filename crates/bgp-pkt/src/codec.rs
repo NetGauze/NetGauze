@@ -20,6 +20,7 @@ use crate::wire::deserializer::{
 };
 use crate::wire::serializer::BgpMessageWritingError;
 use bytes::{BufMut, BytesMut};
+use netgauze_iana::address_family::AddressType;
 use netgauze_parse_utils::WritablePdu;
 use netgauze_parse_utils::reader::SliceReader;
 use netgauze_parse_utils::traits::ParseFromWithOneInput;
@@ -36,6 +37,11 @@ pub trait BgpCodecInitializer<Peer> {
 pub struct BgpCodec {
     asn4_sent: Option<bool>,
     asn4_received: Option<bool>,
+    /// Labels we announced we can receive, `None` until we send an open message
+    multiple_labels_sent: Option<HashMap<AddressType, u8>>,
+    /// Labels the peer announced it can receive, `None` until it sends an open
+    /// message
+    multiple_labels_received: Option<HashMap<AddressType, u8>>,
     ctx: BgpParsingContext,
 }
 
@@ -44,6 +50,8 @@ impl BgpCodec {
         Self {
             asn4_sent: Some(asn4),
             asn4_received: Some(asn4),
+            multiple_labels_sent: None,
+            multiple_labels_received: None,
             ctx: BgpParsingContext::new(
                 true,
                 HashMap::new(),
@@ -60,8 +68,35 @@ impl BgpCodec {
         Self {
             asn4_sent: Some(asn4),
             asn4_received: Some(asn4),
+            multiple_labels_sent: None,
+            multiple_labels_received: None,
             ctx,
         }
+    }
+
+    /// Set how many labels the peer can bind to a prefix from the open
+    /// messages seen so far.
+    ///
+    /// [RFC8277](https://datatracker.ietf.org/doc/html/rfc8277): the peer can
+    /// use multiple labels for an address type only if both open messages have
+    /// it, and it's limited by the count that we sent. When the codec is used
+    /// to observe only the messages of the peer, then what was sent to it is
+    /// not known, and the peer is trusted to not exceed it.
+    fn negotiate_multiple_labels(&mut self) {
+        let Some(received) = &self.multiple_labels_received else {
+            return;
+        };
+        *self.ctx.multiple_labels_mut() = match &self.multiple_labels_sent {
+            Some(sent) => sent
+                .iter()
+                .filter(|(address_type, _)| received.contains_key(address_type))
+                .map(|(address_type, count)| (*address_type, *count))
+                .collect(),
+            None => received
+                .keys()
+                .map(|address_type| (*address_type, u8::MAX))
+                .collect(),
+        };
     }
 }
 
@@ -120,6 +155,8 @@ impl Decoder for BgpCodec {
                                 .any(|cap| matches!(cap, BgpCapability::FourOctetAs(_)));
                             debug!(asn4 = asn4, "setting ASN4 received");
                             self.asn4_received = Some(asn4);
+                            self.multiple_labels_received = Some(open.multiple_labels());
+                            self.negotiate_multiple_labels();
                         }
                         Ok(Some((msg, self.ctx.reset_parsing_errors())))
                     }
@@ -150,6 +187,8 @@ impl Encoder<BgpMessage> for BgpCodec {
                 .any(|cap| matches!(cap, BgpCapability::FourOctetAs(_)));
             debug!(asn4 = asn4, "setting ASN4 sent");
             self.asn4_sent = Some(asn4);
+            self.multiple_labels_sent = Some(open.multiple_labels());
+            self.negotiate_multiple_labels();
         }
         msg.write(&mut dst.writer())
     }
