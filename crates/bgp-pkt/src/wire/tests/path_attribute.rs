@@ -2482,6 +2482,31 @@ fn test_originator() -> Result<(), PathAttributeWritingError> {
     Ok(())
 }
 
+/// RFC 7606: the attribute is malformed if its length is not equal to 4
+#[test]
+fn test_originator_length() {
+    let good = Originator::new(Ipv4Addr::new(10, 0, 0, 1));
+    test_parsed_completely_with_one_input_bytes_reader(&[0, 4, 10, 0, 0, 1], true, &good);
+    let cases: [(&[u8], bool, PathAttributeLength); 5] = [
+        (&[0], false, PathAttributeLength::U8(0)),
+        (&[3, 10, 0, 0], false, PathAttributeLength::U8(3)),
+        (&[5, 10, 0, 0, 1, 0], false, PathAttributeLength::U8(5)),
+        (
+            &[8, 10, 0, 0, 1, 10, 0, 0, 2],
+            false,
+            PathAttributeLength::U8(8),
+        ),
+        (&[0, 5, 10, 0, 0, 1, 0], true, PathAttributeLength::U16(5)),
+    ];
+    for (wire, extended_length, length) in cases {
+        test_parse_error_with_one_input_bytes_reader::<'_, Originator, bool, OriginatorParsingError>(
+            wire,
+            extended_length,
+            &OriginatorParsingError::InvalidOriginatorLength { offset: 0, length },
+        );
+    }
+}
+
 #[test]
 fn test_cluster_list() -> Result<(), PathAttributeWritingError> {
     let good_wire = [0x80, 0x0a, 0x04, 0x00, 0x00, 0x00, 0xc8];
