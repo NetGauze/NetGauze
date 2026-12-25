@@ -51,6 +51,10 @@ pub(crate) const PATHS_LIMIT_ADDRESS_FAMILY_LENGTH: u8 = 5;
 /// 1-octet length as defined by RFC9234
 pub(crate) const BGP_ROLE_CAPABILITY_LENGTH: u8 = 1;
 
+/// Length of a single tuple in the Multiple Labels Capability: 2-octets AFI,
+/// 1-octet SAFI, and 1-octet count
+pub(crate) const MULTIPLE_LABEL_LENGTH: u8 = 4;
+
 /// Accumulated IGP Metric Length as defined in RFC7311
 pub(crate) const ACCUMULATED_IGP_METRIC: u16 = 11;
 

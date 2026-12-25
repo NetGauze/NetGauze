@@ -20,7 +20,7 @@ use crate::wire::{
     EXTENDED_MESSAGE_CAPABILITY_LENGTH, EXTENDED_NEXT_HOP_ENCODING_LENGTH,
     FOUR_OCTET_AS_CAPABILITY_LENGTH, GRACEFUL_RESTART_ADDRESS_FAMILY_LENGTH,
     LONG_LIVED_GRACEFUL_RESTART_ADDRESS_FAMILY_LENGTH, MULTI_PROTOCOL_EXTENSIONS_CAPABILITY_LENGTH,
-    PATHS_LIMIT_ADDRESS_FAMILY_LENGTH, ROUTE_REFRESH_CAPABILITY_LENGTH,
+    MULTIPLE_LABEL_LENGTH, PATHS_LIMIT_ADDRESS_FAMILY_LENGTH, ROUTE_REFRESH_CAPABILITY_LENGTH,
 };
 use netgauze_iana::address_family::{AddressFamily, AddressType, SubsequentAddressFamily};
 use netgauze_parse_utils::error::ParseError;
@@ -187,12 +187,8 @@ impl<'a> ParseFrom<'a> for BgpCapability {
                     parse_unrecognized_capability(code.into(), cur)
                 }
                 BgpCapabilityCode::MultipleLabelsCapability => {
-                    let mut cap = Vec::with_capacity(cur.remaining() / 4);
-                    while !cur.is_empty() {
-                        let v = MultipleLabel::parse(cur)?;
-                        cap.push(v);
-                    }
-                    Ok(BgpCapability::MultipleLabels(cap.into()))
+                    let cap = parse_multiple_labels(cur)?;
+                    Ok(BgpCapability::MultipleLabels(cap))
                 }
                 BgpCapabilityCode::BgpRole => {
                     let cap = BgpRoleCapability::parse(cur)?;
@@ -835,6 +831,12 @@ pub enum MultipleLabelParsingError {
     #[error("{0}")]
     Parse(#[from] ParseError),
 
+    #[error(
+        "invalid length {length} at byte offset {offset} (expected a multiple of {})",
+        MULTIPLE_LABEL_LENGTH
+    )]
+    InvalidLength { offset: usize, length: u8 },
+
     #[error("unknown address family {afi} at byte offset {offset}")]
     UndefinedAddressFamily { offset: usize, afi: u16 },
 
@@ -843,6 +845,25 @@ pub enum MultipleLabelParsingError {
 
     #[error("unsupported address family pair (afi {afi}, safi {safi}) at byte offset {offset}")]
     AddressTypeError { offset: usize, afi: u16, safi: u8 },
+}
+
+/// Parse the length and the value of the Multiple Labels Capability
+fn parse_multiple_labels(
+    cur: &mut SliceReader<'_>,
+) -> Result<Box<[MultipleLabel]>, MultipleLabelParsingError> {
+    let offset = cur.offset();
+    let length = cur.read_u8()?;
+    // RFC 8277: A Multiple Labels Capability whose length is not a multiple of
+    // four MUST be considered to be malformed.
+    if length % MULTIPLE_LABEL_LENGTH != 0 {
+        return Err(MultipleLabelParsingError::InvalidLength { offset, length });
+    }
+    let mut labels_buf = cur.take_slice(length as usize)?;
+    let mut labels = Vec::with_capacity((length / MULTIPLE_LABEL_LENGTH) as usize);
+    while !labels_buf.is_empty() {
+        labels.push(MultipleLabel::parse(&mut labels_buf)?);
+    }
+    Ok(labels.into_boxed_slice())
 }
 
 impl<'a> ParseFrom<'a> for MultipleLabel {

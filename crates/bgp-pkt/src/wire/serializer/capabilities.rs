@@ -122,6 +122,7 @@ impl WritablePdu<BGPCapabilityWritingError> for BgpCapability {
             }
             Self::MultipleLabels(value) => {
                 writer.write_all(&[code])?;
+                writer.write_all(&[len])?;
                 for addr in value {
                     addr.write(writer)?;
                 }
