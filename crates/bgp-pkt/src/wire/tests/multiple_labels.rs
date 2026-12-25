@@ -13,23 +13,38 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Multiple Labels Capability ([RFC8277](https://datatracker.ietf.org/doc/html/rfc8277)),
+//! Multiple Labels Capability and label stacks ([RFC8277](https://datatracker.ietf.org/doc/html/rfc8277)),
 //! and capabilities framing ([RFC5492](https://datatracker.ietf.org/doc/html/rfc5492)).
 //! See also the captured sessions in `assets/pcaps/bgp/multiple-labels`.
 
 use crate::BgpOpenMessage;
 use crate::capabilities::*;
+use crate::nlri::*;
 use crate::open::BgpOpenMessageParameter;
 use crate::wire::deserializer::BgpParsingContext;
 use crate::wire::deserializer::capabilities::*;
+use crate::wire::deserializer::nlri::*;
 use crate::wire::serializer::capabilities::BGPCapabilityWritingError;
+use crate::wire::serializer::nlri::*;
 use crate::wire::serializer::open::BgpOpenMessageWritingError;
+use ipnet::Ipv6Net;
 use netgauze_iana::address_family::AddressType;
 use netgauze_parse_utils::reader::SliceReader;
 use netgauze_parse_utils::test_helpers::*;
-use netgauze_parse_utils::traits::ParseFromWithOneInput;
+use netgauze_parse_utils::traits::{ParseFromWithOneInput, ParseFromWithThreeInputs};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::str::FromStr;
+
+const LABEL_100: [u8; 3] = [0x00, 0x06, 0x40];
+const LABEL_200_BOTTOM: [u8; 3] = [0x00, 0x0c, 0x81];
+
+fn rd() -> RouteDistinguisher {
+    RouteDistinguisher::As2Administrator {
+        asn2: 65001,
+        number: 1,
+    }
+}
 
 #[test]
 fn test_capability() -> Result<(), BGPCapabilityWritingError> {
@@ -115,4 +130,45 @@ fn test_malformed_capabilities_are_skipped() {
         ]
     );
     assert_eq!(ctx.parsing_errors().capability_errors().len(), 4);
+}
+
+/// NLRI lengths close to the 255 bits maximum
+#[test]
+fn test_long_nlri() -> Result<(), Ipv6MplsVpnUnicastAddressWritingError> {
+    let good_wire = [
+        0xfc, 0x00, 0x06, 0x40, 0x00, 0x0c, 0x80, 0x00, 0x12, 0xc1, 0x00, 0x00, 0xfd, 0xe9, 0x00,
+        0x00, 0x00, 0x01, 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x10,
+    ];
+    let good = Ipv6MplsVpnUnicastAddress::new_no_path_id(
+        rd(),
+        vec![
+            MplsLabel::new(LABEL_100),
+            MplsLabel::new([0x00, 0x0c, 0x80]),
+            MplsLabel::new([0x00, 0x12, 0xc1]),
+        ],
+        Ipv6Unicast::from_net(Ipv6Net::from_str("2001:db8:3::1000/116").unwrap()).unwrap(),
+    );
+    test_parsed_completely_with_three_inputs_bytes_reader(&good_wire, false, false, 3, &good);
+    test_write(&good, &good_wire)?;
+    Ok(())
+}
+
+/// Label stacks filling the whole NLRI must return an error, not overflow
+#[test]
+fn test_label_stack_without_prefix() {
+    let mut wire = vec![0xff];
+    wire.extend([0x00; 21]);
+    wire.extend(LABEL_200_BOTTOM);
+    wire.extend([0x00; 8]);
+    // other NLRIs following in the same attribute
+    wire.resize(300, 0x00);
+    let vpn = Ipv4MplsVpnUnicastAddress::parse(&mut SliceReader::new(&wire), false, false, u8::MAX);
+    assert_eq!(
+        vpn,
+        Err(Ipv4MplsVpnUnicastAddressParsingError::InvalidLength {
+            offset: 0,
+            len: 255
+        })
+    );
 }
