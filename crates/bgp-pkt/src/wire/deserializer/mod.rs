@@ -31,7 +31,7 @@ use netgauze_iana::address_family::AddressType;
 use serde::{Deserialize, Serialize};
 
 use crate::BgpMessage;
-use crate::capabilities::BgpCapability;
+use crate::capabilities::{BgpCapability, MultipleLabel};
 use crate::iana::BgpMessageType;
 use crate::notification::{BgpNotificationMessage, FiniteStateMachineError, MessageHeaderError};
 use crate::open::BgpOpenMessage;
@@ -168,10 +168,8 @@ impl BgpParsingContext {
                 }
             }
             BgpCapability::MultipleLabels(multiple_labels) => {
-                for multiple_label in multiple_labels {
-                    self.multiple_labels_mut()
-                        .insert(multiple_label.address_type(), multiple_label.count());
-                }
+                self.multiple_labels_mut()
+                    .extend(MultipleLabel::limits(multiple_labels));
             }
             _ => {}
         }

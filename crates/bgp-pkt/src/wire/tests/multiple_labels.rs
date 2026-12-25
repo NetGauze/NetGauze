@@ -400,3 +400,35 @@ fn test_label_stack_limit_exceeded() {
         }
     }
 }
+
+#[test]
+fn test_limits() {
+    let first = BgpCapability::MultipleLabels(Box::new([
+        // a count of zero or one must be ignored
+        MultipleLabel::new(AddressType::Ipv4MplsLabeledVpn, 0),
+        MultipleLabel::new(AddressType::Ipv6MplsLabeledVpn, 1),
+        // only the first tuple of an address type is used
+        MultipleLabel::new(AddressType::Ipv4NlriMplsLabels, 3),
+        MultipleLabel::new(AddressType::Ipv4NlriMplsLabels, 5),
+    ]));
+    // only the first copy of the capability is used
+    let second = BgpCapability::MultipleLabels(Box::new([MultipleLabel::new(
+        AddressType::Ipv6NlriMplsLabels,
+        4,
+    )]));
+    let expected = HashMap::from([(AddressType::Ipv4NlriMplsLabels, 3)]);
+    let mut ctx = BgpParsingContext::default();
+    ctx.update_capabilities(&first, false);
+    assert_eq!(ctx.multiple_labels(), &expected);
+
+    let open = BgpOpenMessage::new(
+        65001,
+        180,
+        Ipv4Addr::new(10, 0, 0, 1),
+        vec![
+            BgpOpenMessageParameter::Capabilities(Box::new([first])),
+            BgpOpenMessageParameter::Capabilities(Box::new([second])),
+        ],
+    );
+    assert_eq!(open.multiple_labels(), expected);
+}

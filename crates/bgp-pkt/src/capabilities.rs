@@ -19,6 +19,7 @@
 use crate::iana::{BgpCapabilityCode, BgpRoleValue};
 use netgauze_iana::address_family::{AddressFamily, AddressType};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use strum_macros::{Display, FromRepr};
 
 /// BGP Capabilities are included as parameters in the
@@ -745,6 +746,20 @@ impl MultipleLabel {
 
     pub const fn count(&self) -> u8 {
         self.count
+    }
+
+    /// Number of labels allowed per address type by the tuples of a Multiple
+    /// Labels Capability.
+    ///
+    /// [RFC8277](https://datatracker.ietf.org/doc/html/rfc8277): tuples with
+    /// a count of zero or one MUST be ignored, and so are all but the first
+    /// tuple for a given address type.
+    pub fn limits(labels: &[Self]) -> HashMap<AddressType, u8> {
+        let mut limits = HashMap::with_capacity(labels.len());
+        for label in labels.iter().filter(|label| label.count > 1) {
+            limits.entry(label.address_type).or_insert(label.count);
+        }
+        limits
     }
 }
 
