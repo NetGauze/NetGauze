@@ -27,7 +27,9 @@ use crate::connection::ConnectionConfig;
 use crate::events::{ConnectionEvent, UpdateTreatment};
 use crate::fsm::FsmStateError;
 use crate::tests::*;
+use netgauze_bgp_pkt::nlri::{Ipv4NlriMplsLabelsAddress, MplsLabel};
 use netgauze_bgp_pkt::open::BgpOpenMessage;
+use netgauze_bgp_pkt::path_attribute::{MpReach, PathAttribute, PathAttributeValue};
 use netgauze_bgp_pkt::update::BgpUpdateMessage;
 use netgauze_bgp_pkt::wire::deserializer::BgpParsingContext;
 use netgauze_iana::address_family::AddressType;
@@ -496,6 +498,53 @@ fn test_malformed_update_treatment() {
             Some(ConnectionEvent::UpdateMsg(update, expected)),
             "{malformed:02x?} {nlri:02x?}"
         );
+    }
+}
+
+/// RFC 8277: more labels than what we announced is "treat-as-withdraw", and the
+/// prefixes to withdraw are in the update.
+#[test]
+fn test_label_stack_limit_exceeded_treatment() {
+    const LABEL_100: [u8; 3] = [0x00, 0x06, 0x40];
+    const LABEL_200: [u8; 3] = [0x00, 0x0c, 0x80];
+    const LABEL_300_BOTTOM: [u8; 3] = [0x00, 0x12, 0xc1];
+    let wire = [
+        0x00, 0x00, 0x00, 0x24, // no withdrawn routes, length of the attributes
+        0x80, 0x0e, 0x14, 0x00, 0x01, 0x04, 0x04, 0x0a, 0x0a, 0x0a, 0x0a, 0x00, // MP_REACH
+        0x50, 0x00, 0x06, 0x40, 0x00, 0x0c, 0x80, 0x00, 0x12, 0xc1, 0x0a, // NLRI
+        0x40, 0x01, 0x01, 0x00, // origin
+        0x40, 0x02, 0x06, 0x02, 0x01, 0x00, 0x00, 0x00, 0x64, // AS path
+    ];
+    let mp_reach = PathAttribute::from(
+        true,
+        false,
+        false,
+        false,
+        PathAttributeValue::MpReach(MpReach::Ipv4NlriMplsLabels {
+            next_hop: IpAddr::V4(Ipv4Addr::new(10, 10, 10, 10)),
+            next_hop_local: None,
+            nlri: Box::new([Ipv4NlriMplsLabelsAddress::from(
+                None,
+                vec![
+                    MplsLabel::new(LABEL_100),
+                    MplsLabel::new(LABEL_200),
+                    MplsLabel::new(LABEL_300_BOTTOM),
+                ],
+                "10.0.0.0/8".parse().unwrap(),
+            )
+            .unwrap()]),
+        }),
+    )
+    .unwrap();
+    for (limit, expected) in [
+        (3, UpdateTreatment::Normal),
+        (2, UpdateTreatment::TreatAsWithdraw),
+    ] {
+        let mut ctx = tolerant_ctx(HashMap::from([(AddressType::Ipv4NlriMplsLabels, limit)]));
+        let update = BgpUpdateMessage::parse(&mut SliceReader::new(&wire), &mut ctx).unwrap();
+        assert_eq!(update.path_attributes().first(), Some(&mp_reach));
+        let event = handle_update_message::<SocketAddr>(update.clone(), ctx.reset_parsing_errors());
+        assert_eq!(event, Some(ConnectionEvent::UpdateMsg(update, expected)));
     }
 }
 

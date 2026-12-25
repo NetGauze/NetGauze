@@ -922,6 +922,14 @@ fn update_treatment(errors: &BgpParsingIgnoredErrors) -> UpdateTreatment {
                             treatment = UpdateTreatment::SessionReset
                         }
                     }
+                    MpReachParsingError::LabelStackLimitExceeded { .. } => {
+                        // RFC 8277: if an update binds more labels to a prefix
+                        // than what we announced, then "treat-as-withdraw" MUST
+                        // be applied to it.
+                        if treatment < UpdateTreatment::TreatAsWithdraw {
+                            treatment = UpdateTreatment::TreatAsWithdraw
+                        }
+                    }
                     MpReachParsingError::IpAddrError { address_type, .. } => {
                         let tmp = UpdateTreatment::ResetAddressFamily(
                             address_type.address_family().into(),

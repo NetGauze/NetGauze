@@ -649,6 +649,59 @@ pub enum MpReachParsingError {
     RouteTargetMembershipAddressError(#[from] RouteTargetMembershipAddressParsingError),
     #[error("in BGP-LS NLRI: {0}")]
     BgpLsNlriParsingError(#[from] BgpLsNlriParsingError),
+    #[error(
+        "{labels} labels bound to a {address_type} prefix in MP_REACH_NLRI at byte offset {offset} exceed the limit of {limit}"
+    )]
+    LabelStackLimitExceeded {
+        offset: usize,
+        address_type: AddressType,
+        labels: usize,
+        limit: u8,
+    },
+}
+
+/// Check that no prefix is bound to more labels than the receiver of the update
+/// announced it can process.
+///
+/// [RFC8277](https://datatracker.ietf.org/doc/html/rfc8277) Section 2.1: such
+/// an update MUST be handled as "treat-as-withdraw". That needs the prefixes, so
+/// this is checked on an already parsed attribute.
+pub(crate) fn check_label_stack_limit(
+    offset: usize,
+    mp_reach: &MpReach,
+    multiple_labels: &HashMap<AddressType, u8>,
+) -> Result<(), MpReachParsingError> {
+    let (address_type, labels) = match mp_reach {
+        MpReach::Ipv4NlriMplsLabels { nlri, .. } => (
+            AddressType::Ipv4NlriMplsLabels,
+            nlri.iter().map(|nlri| nlri.labels().len()).max(),
+        ),
+        MpReach::Ipv4MplsVpnUnicast { nlri, .. } => (
+            AddressType::Ipv4MplsLabeledVpn,
+            nlri.iter().map(|nlri| nlri.label_stack().len()).max(),
+        ),
+        MpReach::Ipv6NlriMplsLabels { nlri, .. } => (
+            AddressType::Ipv6NlriMplsLabels,
+            nlri.iter().map(|nlri| nlri.labels().len()).max(),
+        ),
+        MpReach::Ipv6MplsVpnUnicast { nlri, .. } => (
+            AddressType::Ipv6MplsLabeledVpn,
+            nlri.iter().map(|nlri| nlri.label_stack().len()).max(),
+        ),
+        _ => return Ok(()),
+    };
+    let labels = labels.unwrap_or(0);
+    // A single label is always allowed, and 255 means there's no limit
+    let limit = multiple_labels.get(&address_type).map_or(1, |x| *x).max(1);
+    if limit != u8::MAX && labels > limit as usize {
+        return Err(MpReachParsingError::LabelStackLimitExceeded {
+            offset,
+            address_type,
+            labels,
+            limit,
+        });
+    }
+    Ok(())
 }
 
 /// Counts NLRI elements framed as: an optional 4-byte ADD-PATH path
