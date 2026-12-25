@@ -1203,16 +1203,15 @@ fn strip_label_stack_len(nlri_len: u8, label_stack: &[MplsLabel]) -> Option<u8> 
 }
 
 /// Counts how many labels a label stack contains, without allocating,
-/// mirroring [`parse_mpls_label_stack`]'s own stop condition (a
-/// bottom-of-stack bit, the RFC 8277 "unreach compatibility" label for
-/// withdrawals, or the multiple-labels limit). `MplsLabel` is a bare
+/// mirroring [parse_mpls_label_stack]'s own stop condition (a
+/// bottom-of-stack bit or the multiple-labels limit). `MplsLabel` is a bare
 /// 3-byte record, so peeking it costs nothing.
 ///
 /// Purely advisory: a truncated buffer just stops the count early rather
 /// than returning an error, so it never changes what error the real
 /// parsing loop reports — only the capacity hint.
 #[inline]
-fn count_mpls_labels(mut cur: SliceReader<'_>, is_unreach: bool, mut labels_limit: u8) -> usize {
+fn count_mpls_labels(mut cur: SliceReader<'_>, mut labels_limit: u8) -> usize {
     let mut count = 0usize;
     let mut is_bottom = false;
     while !is_bottom && labels_limit > 0 {
@@ -1222,7 +1221,7 @@ fn count_mpls_labels(mut cur: SliceReader<'_>, is_unreach: bool, mut labels_limi
         if labels_limit != u8::MAX {
             labels_limit -= 1;
         }
-        is_bottom = label.is_bottom() || (is_unreach && label.is_unreach_compatibility());
+        is_bottom = label.is_bottom();
         count += 1;
     }
     count
@@ -1234,15 +1233,20 @@ fn parse_mpls_label_stack(
     is_unreach: bool,
     mut multiple_labels_limit: u8,
 ) -> Result<Vec<MplsLabel>, MplsLabelParsingError> {
-    let mut label_stack =
-        Vec::with_capacity(count_mpls_labels(*cur, is_unreach, multiple_labels_limit));
+    // RFC 8277 Section 2.4: a withdrawal always carries a single three octets
+    // Compatibility field, and its value (including what would be the S bit)
+    // MUST be ignored.
+    if is_unreach {
+        return Ok(vec![MplsLabel::parse(cur)?]);
+    }
+    let mut label_stack = Vec::with_capacity(count_mpls_labels(*cur, multiple_labels_limit));
     let mut is_bottom = false;
     while !is_bottom && multiple_labels_limit > 0 {
         let label = MplsLabel::parse(cur)?;
         if multiple_labels_limit != u8::MAX {
             multiple_labels_limit -= 1;
         }
-        is_bottom = label.is_bottom() || is_unreach && label.is_unreach_compatibility();
+        is_bottom = label.is_bottom();
         label_stack.push(label);
     }
     Ok(label_stack)

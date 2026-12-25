@@ -1157,7 +1157,7 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, &HashMap<AddressType, u8>, &HashMap<
                     let v = Ipv4NlriMplsLabelsAddress::parse(
                         &mut mp_buf,
                         add_path,
-                        false,
+                        true,
                         *multiple_labels.get(&addr_type).unwrap_or(&1),
                     )?;
                     nlri.push(v);
@@ -1174,7 +1174,7 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, &HashMap<AddressType, u8>, &HashMap<
                     let v = Ipv4MplsVpnUnicastAddress::parse(
                         &mut mp_buf,
                         add_path,
-                        false,
+                        true,
                         *multiple_labels.get(&addr_type).unwrap_or(&1),
                     )?;
                     nlri.push(v);
@@ -1215,7 +1215,7 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, &HashMap<AddressType, u8>, &HashMap<
                     let v = Ipv6NlriMplsLabelsAddress::parse(
                         &mut mp_buf,
                         add_path,
-                        false,
+                        true,
                         *multiple_labels.get(&addr_type).unwrap_or(&1),
                     )?;
                     nlri.push(v);
@@ -1232,7 +1232,7 @@ impl<'a> ParseFromWithThreeInputs<'a, bool, &HashMap<AddressType, u8>, &HashMap<
                     let v = Ipv6MplsVpnUnicastAddress::parse(
                         &mut mp_buf,
                         add_path,
-                        false,
+                        true,
                         *multiple_labels.get(&addr_type).unwrap_or(&1),
                     )?;
                     nlri.push(v);

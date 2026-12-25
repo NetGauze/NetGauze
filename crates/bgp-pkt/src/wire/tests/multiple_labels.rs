@@ -21,13 +21,14 @@ use crate::BgpOpenMessage;
 use crate::capabilities::*;
 use crate::nlri::*;
 use crate::open::BgpOpenMessageParameter;
+use crate::path_attribute::MpUnreach;
 use crate::wire::deserializer::BgpParsingContext;
 use crate::wire::deserializer::capabilities::*;
 use crate::wire::deserializer::nlri::*;
 use crate::wire::serializer::capabilities::BGPCapabilityWritingError;
 use crate::wire::serializer::nlri::*;
 use crate::wire::serializer::open::BgpOpenMessageWritingError;
-use ipnet::Ipv6Net;
+use ipnet::{Ipv4Net, Ipv6Net};
 use netgauze_iana::address_family::AddressType;
 use netgauze_parse_utils::reader::SliceReader;
 use netgauze_parse_utils::test_helpers::*;
@@ -171,4 +172,81 @@ fn test_label_stack_without_prefix() {
             len: 255
         })
     );
+}
+
+/// A withdrawal has one compatibility field, whatever its value and whether the
+/// capability is negotiated or not.
+#[test]
+fn test_withdraw_compatibility_field() {
+    const RD: [u8; 8] = [0x00, 0x00, 0xfd, 0xe9, 0x00, 0x00, 0x00, 0x01];
+    let v4 = Ipv4Net::from_str("10.3.1.0/24").unwrap();
+    let v6 = Ipv6Net::from_str("2001:db8::/32").unwrap();
+    // Two withdrawals, reading more than one label corrupts the second as well
+    let attribute = |afi: u8, safi: u8, len: u8, field: [u8; 3], rest: &[u8]| {
+        let nlri = [&[len][..], &field, rest].concat();
+        let value = [&[0x00, afi, safi][..], &nlri, &nlri].concat();
+        [&[value.len() as u8][..], &value].concat()
+    };
+    for field in [[0x80, 0x00, 0x00], [0x00, 0x00, 0x00], LABEL_100] {
+        let labels = vec![MplsLabel::new(field)];
+        let labeled_v4 = Ipv4NlriMplsLabelsAddress::from(None, labels.clone(), v4).unwrap();
+        let labeled_v6 = Ipv6NlriMplsLabelsAddress::from(None, labels.clone(), v6).unwrap();
+        let vpn_v4 = Ipv4MplsVpnUnicastAddress::new_no_path_id(
+            rd(),
+            labels.clone(),
+            Ipv4Unicast::from_net(v4).unwrap(),
+        );
+        let vpn_v6 = Ipv6MplsVpnUnicastAddress::new_no_path_id(
+            rd(),
+            labels,
+            Ipv6Unicast::from_net(v6).unwrap(),
+        );
+        let v4_prefix = [0x0a, 0x03, 0x01];
+        let v6_prefix = [0x20, 0x01, 0x0d, 0xb8];
+        let cases = [
+            (
+                AddressType::Ipv4NlriMplsLabels,
+                attribute(1, 4, 24 + 24, field, &v4_prefix),
+                MpUnreach::Ipv4NlriMplsLabels {
+                    nlri: Box::new([labeled_v4.clone(), labeled_v4]),
+                },
+            ),
+            (
+                AddressType::Ipv6NlriMplsLabels,
+                attribute(2, 4, 24 + 32, field, &v6_prefix),
+                MpUnreach::Ipv6NlriMplsLabels {
+                    nlri: Box::new([labeled_v6.clone(), labeled_v6]),
+                },
+            ),
+            (
+                AddressType::Ipv4MplsLabeledVpn,
+                attribute(1, 128, 24 + 64 + 24, field, &[&RD[..], &v4_prefix].concat()),
+                MpUnreach::Ipv4MplsVpnUnicast {
+                    nlri: Box::new([vpn_v4.clone(), vpn_v4]),
+                },
+            ),
+            (
+                AddressType::Ipv6MplsLabeledVpn,
+                attribute(2, 128, 24 + 64 + 32, field, &[&RD[..], &v6_prefix].concat()),
+                MpUnreach::Ipv6MplsVpnUnicast {
+                    nlri: Box::new([vpn_v6.clone(), vpn_v6]),
+                },
+            ),
+        ];
+        for (address_type, wire, expected) in cases {
+            for limit in [1, 3, u8::MAX] {
+                let parsed = MpUnreach::parse(
+                    &mut SliceReader::new(&wire),
+                    false,
+                    &HashMap::from([(address_type, limit)]),
+                    &HashMap::new(),
+                );
+                assert_eq!(
+                    parsed.as_ref(),
+                    Ok(&expected),
+                    "{address_type:?} {field:02x?} limit {limit}"
+                );
+            }
+        }
+    }
 }
