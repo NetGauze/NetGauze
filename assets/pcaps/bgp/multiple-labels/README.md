@@ -10,9 +10,9 @@ in a lab. Each pcap is one complete TCP session, from SYN to FIN.
 | `exabgp-to-freertr.pcap` | ExaBGP advertises a count of 3, freeRtr 16: negotiated | 1 to 3 |
 | `freertr-to-exabgp.pcap` | freeRtr advertises a count of 16, ExaBGP 3: negotiated | 1 to 3 |
 
-The pcaps have both directions, but the tests decode only the one towards port
-179. Files are named `<decoded speaker>-to-<peer>`, and `<name>-bgp.json` is the
-expected output for that direction.
+Files are named `<client>-to-<server>`, after the side that opens the TCP
+connection. `<name>-bgp.json` is the expected output for both directions, in the
+order of the capture.
 
 ## `exabgp-to-frr.pcap`
 
@@ -25,6 +25,9 @@ expected output for that direction.
   announced and withdrawn. As the capability is not negotiated, each has exactly
   one label (RFC 8277 section 2.2).
 - **Withdrawals:** the label field is the compatibility value `0x800000`.
+- **FRR's UPDATEs:** FRR announces the routes back with itself as the next hop.
+  Both speakers are on the same subnet, so the IPv6 next hops have a link-local
+  address after the global one, with a length of 32, or 48 for VPN routes.
 - **NOTIFICATION:** Cease, administrative shutdown.
 
 | Route | Route distinguisher | Labels |
@@ -62,8 +65,7 @@ so the same label stacks are written by another implementation. Differences:
 - Every capability is in its own parameter, and the count is 16.
 - Withdrawals carry the first label with the S bit set (`0x000641`) instead of
   `0x800000`. A receiver must ignore the value (RFC 8277 section 2.4).
-- The second ExaBGP closes the session, so the NOTIFICATION is in the direction
-  that is not decoded.
+- The second ExaBGP closes the session, so the NOTIFICATION comes from the server.
 
 ## Lab
 
