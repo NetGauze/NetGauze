@@ -94,37 +94,53 @@ pub enum PathAttributeWritingError {
 }
 impl_from_io_error!(PathAttributeWritingError);
 
+impl PathAttribute {
+    fn value_len(&self, extended_length: bool) -> usize {
+        match self.value() {
+            PathAttributeValue::Origin(value) => value.len(extended_length),
+            PathAttributeValue::AsPath(value) => value.len(extended_length),
+            PathAttributeValue::As4Path(value) => value.len(extended_length),
+            PathAttributeValue::NextHop(value) => value.len(extended_length),
+            PathAttributeValue::MultiExitDiscriminator(value) => value.len(extended_length),
+            PathAttributeValue::LocalPreference(value) => value.len(extended_length),
+            PathAttributeValue::AtomicAggregate(value) => value.len(extended_length),
+            PathAttributeValue::Aggregator(value) => value.len(extended_length),
+            PathAttributeValue::Communities(value) => value.len(extended_length),
+            PathAttributeValue::ExtendedCommunities(value) => value.len(extended_length),
+            PathAttributeValue::ExtendedCommunitiesIpv6(value) => value.len(extended_length),
+            PathAttributeValue::LargeCommunities(value) => value.len(extended_length),
+            PathAttributeValue::Originator(value) => value.len(extended_length),
+            PathAttributeValue::ClusterList(value) => value.len(extended_length),
+            PathAttributeValue::MpReach(value) => value.len(extended_length),
+            PathAttributeValue::MpUnreach(value) => value.len(extended_length),
+            PathAttributeValue::BgpLs(value) => value.len(extended_length),
+            PathAttributeValue::OnlyToCustomer(value) => value.len(extended_length),
+            PathAttributeValue::Aigp(value) => value.len(extended_length),
+            PathAttributeValue::PrefixSegmentIdentifier(value) => value.len(extended_length),
+            PathAttributeValue::UnknownAttribute(value) => value.len(extended_length) - 1,
+        }
+    }
+
+    /// Returns whether the attribute must use the two-octet Extended Length
+    /// encoding, setting the Extended Length flag even when the constructor
+    /// was given `extended_length = false` with a value larger than 255 octets.
+    fn effective_extended_length(&self) -> bool {
+        self.extended_length()
+            || self.value_len(self.extended_length()) - 1 - usize::from(self.extended_length())
+                > u8::MAX as usize
+    }
+}
+
 impl WritablePdu<PathAttributeWritingError> for PathAttribute {
     const BASE_LENGTH: usize = 2;
 
     fn len(&self) -> usize {
-        let value_len = match self.value() {
-            PathAttributeValue::Origin(value) => value.len(self.extended_length()),
-            PathAttributeValue::AsPath(value) => value.len(self.extended_length()),
-            PathAttributeValue::As4Path(value) => value.len(self.extended_length()),
-            PathAttributeValue::NextHop(value) => value.len(self.extended_length()),
-            PathAttributeValue::MultiExitDiscriminator(value) => value.len(self.extended_length()),
-            PathAttributeValue::LocalPreference(value) => value.len(self.extended_length()),
-            PathAttributeValue::AtomicAggregate(value) => value.len(self.extended_length()),
-            PathAttributeValue::Aggregator(value) => value.len(self.extended_length()),
-            PathAttributeValue::Communities(value) => value.len(self.extended_length()),
-            PathAttributeValue::ExtendedCommunities(value) => value.len(self.extended_length()),
-            PathAttributeValue::ExtendedCommunitiesIpv6(value) => value.len(self.extended_length()),
-            PathAttributeValue::LargeCommunities(value) => value.len(self.extended_length()),
-            PathAttributeValue::Originator(value) => value.len(self.extended_length()),
-            PathAttributeValue::ClusterList(value) => value.len(self.extended_length()),
-            PathAttributeValue::MpReach(value) => value.len(self.extended_length()),
-            PathAttributeValue::MpUnreach(value) => value.len(self.extended_length()),
-            PathAttributeValue::BgpLs(value) => value.len(self.extended_length()),
-            PathAttributeValue::OnlyToCustomer(value) => value.len(self.extended_length()),
-            PathAttributeValue::Aigp(value) => value.len(self.extended_length()),
-            PathAttributeValue::PrefixSegmentIdentifier(value) => value.len(self.extended_length()),
-            PathAttributeValue::UnknownAttribute(value) => value.len(self.extended_length()) - 1,
-        };
-        Self::BASE_LENGTH + value_len
+        let extended_length = self.effective_extended_length();
+        Self::BASE_LENGTH + self.value_len(extended_length)
     }
 
     fn write<T: std::io::Write>(&self, writer: &mut T) -> Result<(), PathAttributeWritingError> {
+        let extended_length = self.effective_extended_length();
         let mut attributes = 0x00u8;
         if self.optional() {
             attributes |= 0b10000000;
@@ -135,7 +151,7 @@ impl WritablePdu<PathAttributeWritingError> for PathAttribute {
         if self.partial() {
             attributes |= 0b00100000;
         }
-        if self.extended_length() {
+        if extended_length {
             attributes |= 0b00010000;
         }
         writer.write_all(&[attributes])?;
@@ -144,67 +160,67 @@ impl WritablePdu<PathAttributeWritingError> for PathAttribute {
         }
         match self.value() {
             PathAttributeValue::Origin(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::AsPath(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::As4Path(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::NextHop(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::MultiExitDiscriminator(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::LocalPreference(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::AtomicAggregate(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::Aggregator(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::Communities(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::ExtendedCommunities(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::ExtendedCommunitiesIpv6(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::LargeCommunities(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::Originator(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::ClusterList(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::MpReach(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::MpUnreach(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::BgpLs(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::OnlyToCustomer(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::Aigp(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::PrefixSegmentIdentifier(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
             PathAttributeValue::UnknownAttribute(value) => {
-                value.write(writer, self.extended_length())?;
+                value.write(writer, extended_length)?;
             }
         }
         Ok(())
@@ -647,11 +663,12 @@ impl WritablePduWithOneInput<bool, UnknownAttributeWritingError> for UnknownAttr
         extended_length: bool,
     ) -> Result<(), UnknownAttributeWritingError> {
         writer.write_all(&[self.code()])?;
-        let len = self.len(extended_length) - Self::BASE_LENGTH;
-        if extended_length || len > u8::MAX.into() {
-            writer.write_all(&((len - 1) as u16).to_be_bytes())?;
+        let value_len =
+            self.len(extended_length) - Self::BASE_LENGTH - usize::from(extended_length);
+        if extended_length || value_len > u8::MAX as usize {
+            writer.write_all(&(value_len as u16).to_be_bytes())?;
         } else {
-            writer.write_all(&[len as u8])?;
+            writer.write_all(&[value_len as u8])?;
         }
         writer.write_all(self.value())?;
         Ok(())
@@ -1497,11 +1514,11 @@ pub(crate) fn write_length<T: Sized + WritablePduWithOneInput<bool, E>, E, W: st
 where
     E: From<std::io::Error>,
 {
-    let len = attribute.len(extended_length) - 1;
-    if extended_length || len > u8::MAX.into() {
-        writer.write_all(&((len - 1) as u16).to_be_bytes())?;
+    let value_len = attribute.len(extended_length) - 1 - usize::from(extended_length);
+    if extended_length || value_len > u8::MAX as usize {
+        writer.write_all(&(value_len as u16).to_be_bytes())?;
     } else {
-        writer.write_all(&[len as u8])?;
+        writer.write_all(&[value_len as u8])?;
     }
     Ok(())
 }
