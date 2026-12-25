@@ -1241,7 +1241,7 @@ fn handle_open_message<A>(
     }
 }
 
-fn handle_update_message<A>(
+pub(crate) fn handle_update_message<A>(
     update: BgpUpdateMessage,
     parsing_errors: BgpParsingIgnoredErrors,
 ) -> Option<ConnectionEvent<A>> {
@@ -1311,7 +1311,13 @@ fn handle_update_message<A>(
             },
         ));
     }
-    let treatment = update_treatment(&parsing_errors);
+    let mut treatment = update_treatment(&parsing_errors);
+    if treatment == UpdateTreatment::TreatAsWithdraw && !advertises_nlri {
+        // RFC7606 Section 5.2: without any reachable NLRI, we cannot be
+        // confident that the NLRI have been successfully parsed, then "session
+        // reset" MUST be used for any error stronger than "attribute discard".
+        treatment = UpdateTreatment::SessionReset;
+    }
     Some(ConnectionEvent::UpdateMsg(update, treatment))
 }
 

@@ -13,7 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::connection::{Connection, ConnectionConfigBuilder, ConnectionState, ConnectionType};
+use crate::connection::{
+    Connection, ConnectionConfigBuilder, ConnectionState, ConnectionType, handle_update_message,
+};
 use futures::StreamExt;
 use netgauze_bgp_pkt::notification::{
     BgpNotificationMessage, HoldTimerExpiredError, MessageHeaderError,
@@ -22,10 +24,16 @@ use tokio_test::io::Mock;
 use tokio_util::codec::Framed;
 
 use crate::connection::ConnectionConfig;
-use crate::events::ConnectionEvent;
+use crate::events::{ConnectionEvent, UpdateTreatment};
 use crate::fsm::FsmStateError;
 use crate::tests::*;
 use netgauze_bgp_pkt::open::BgpOpenMessage;
+use netgauze_bgp_pkt::update::BgpUpdateMessage;
+use netgauze_bgp_pkt::wire::deserializer::BgpParsingContext;
+use netgauze_iana::address_family::AddressType;
+use netgauze_parse_utils::reader::SliceReader;
+use netgauze_parse_utils::traits::ParseFromWithOneInput;
+use std::collections::HashMap;
 
 async fn get_connection(
     io: Mock,
@@ -429,4 +437,64 @@ async fn test_open_confirm_hold_timer_expires() -> io::Result<()> {
     assert!(connection.stats().last_sent().is_some());
     assert!(connection.stats().last_received().is_some());
     Ok(())
+}
+
+/// Context recording the errors in the updates instead of failing
+fn tolerant_ctx(multiple_labels: HashMap<AddressType, u8>) -> BgpParsingContext {
+    BgpParsingContext::new(
+        true,
+        multiple_labels,
+        HashMap::new(),
+        false,
+        false,
+        false,
+        false,
+    )
+}
+
+/// RFC 7606: how an update with malformed attributes is treated depends on the
+/// error, and on whether there are any routes that could be withdrawn.
+#[test]
+fn test_malformed_update_treatment() {
+    const ATTRIBUTES: [u8; 20] = [
+        0x40, 0x01, 0x01, 0x00, // origin
+        0x40, 0x02, 0x06, 0x02, 0x01, 0x00, 0x00, 0x00, 0x64, // AS path
+        0x40, 0x03, 0x04, 0x0a, 0x00, 0x00, 0x01, // next hop
+    ];
+    const NLRI: [u8; 4] = [0x18, 0x0a, 0x00, 0x01];
+    let truncated_community: &[u8] = &[0xc0, 0x08, 0x03, 0x00, 0x01, 0x00];
+    let aggregator_overrun: &[u8] = &[0xc0, 0x07, 0xff, 0x00];
+    let bad_aggregator_length: &[u8] = &[0xc0, 0x07, 0x01, 0x00];
+    let cases = [
+        (&[][..], &NLRI[..], UpdateTreatment::Normal),
+        (
+            bad_aggregator_length,
+            &NLRI,
+            UpdateTreatment::AttributeDiscard,
+        ),
+        (
+            bad_aggregator_length,
+            &[],
+            UpdateTreatment::AttributeDiscard,
+        ),
+        (truncated_community, &NLRI, UpdateTreatment::TreatAsWithdraw),
+        (truncated_community, &[], UpdateTreatment::SessionReset),
+        (aggregator_overrun, &NLRI, UpdateTreatment::TreatAsWithdraw),
+        (aggregator_overrun, &[], UpdateTreatment::SessionReset),
+    ];
+    for (malformed, nlri, expected) in cases {
+        let attributes = [&ATTRIBUTES[..], malformed].concat();
+        // no withdrawn routes
+        let mut wire = vec![0x00, 0x00, 0x00, attributes.len() as u8];
+        wire.extend(attributes);
+        wire.extend(nlri);
+        let mut ctx = tolerant_ctx(HashMap::new());
+        let update = BgpUpdateMessage::parse(&mut SliceReader::new(&wire), &mut ctx).unwrap();
+        let event = handle_update_message::<SocketAddr>(update.clone(), ctx.reset_parsing_errors());
+        assert_eq!(
+            event,
+            Some(ConnectionEvent::UpdateMsg(update, expected)),
+            "{malformed:02x?} {nlri:02x?}"
+        );
+    }
 }

@@ -22,6 +22,7 @@ use crate::path_attribute::{
     LocalPreference, MpReach, NextHop, Origin, PathAttribute, PathAttributeValue,
 };
 use crate::wire::deserializer::nlri::{Ipv4UnicastAddressParsingError, Ipv4UnicastParsingError};
+use crate::wire::deserializer::path_attribute::PathAttributeParsingError;
 use crate::wire::deserializer::update::BgpUpdateMessageParsingError;
 use crate::wire::deserializer::{BgpMessageParsingError, BgpParsingContext};
 use crate::wire::serializer::BgpMessageWritingError;
@@ -32,10 +33,12 @@ use ipnet::Ipv4Net;
 use crate::iana::BgpLsProtocolId;
 use netgauze_parse_utils::common::Ipv4PrefixParsingError;
 use netgauze_parse_utils::error::ParseError;
+use netgauze_parse_utils::reader::SliceReader;
 use netgauze_parse_utils::test_helpers::{
     test_parse_error_with_one_input_bytes_reader, test_parsed_completely_bytes_reader,
     test_parsed_completely_with_one_input_bytes_reader, test_write,
 };
+use netgauze_parse_utils::traits::ParseFromWithOneInput;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::str::FromStr;
@@ -502,4 +505,135 @@ fn test_bgp_ls_attribute_does_not_swallow_subsequent_attributes()
     );
     test_write(&expected_update, junos_bgp_ls_update)?;
     Ok(())
+}
+
+/// A malformed attribute must not affect the ones around it, wherever in the
+/// attribute the error is and whatever its position in the update is.
+#[test]
+fn test_malformed_path_attributes_are_skipped() {
+    const ORIGIN: [u8; 4] = [0x40, 0x01, 0x01, 0x00];
+    const LOCAL_PREF: [u8; 7] = [0x40, 0x05, 0x04, 0x00, 0x00, 0x00, 0x64];
+    let malformed: [(&str, &[u8]); 12] = [
+        ("origin with undefined value", &[0x40, 1, 1, 9]),
+        ("origin with bad length", &[0x40, 1, 2, 0, 0]),
+        ("next hop too short", &[0x40, 3, 3, 10, 0, 0]),
+        ("med too long", &[0x80, 4, 5, 0, 0, 0, 0, 1]),
+        ("med with bad flags", &[0x40, 4, 4, 0, 0, 0, 1]),
+        ("atomic aggregate with a value", &[0x40, 6, 2, 0, 0]),
+        ("truncated community", &[0xc0, 8, 3, 0, 1, 0]),
+        ("truncated originator", &[0x80, 9, 3, 10, 0, 0]),
+        ("truncated extended community", &[0xc0, 16, 3, 0, 2, 0]),
+        (
+            "undefined AFI in MP_REACH",
+            &[0x80, 14, 4, 0xff, 0xf0, 1, 0],
+        ),
+        (
+            "undefined AFI in MP_UNREACH, extended length",
+            &[0x90, 15, 0, 3, 0xff, 0xf0, 1],
+        ),
+        (
+            "bad length of the next hop in MP_REACH",
+            &[0x80, 14, 7, 0, 1, 128, 1, 9, 0, 0],
+        ),
+    ];
+    let expected = [
+        PathAttribute::from(
+            false,
+            true,
+            false,
+            false,
+            PathAttributeValue::Origin(Origin::IGP),
+        )
+        .unwrap(),
+        PathAttribute::from(
+            false,
+            true,
+            false,
+            false,
+            PathAttributeValue::LocalPreference(LocalPreference::new(100)),
+        )
+        .unwrap(),
+    ];
+    for (name, attribute) in malformed {
+        for attributes in [
+            [attribute, &ORIGIN, &LOCAL_PREF].concat(),
+            [&ORIGIN, attribute, &LOCAL_PREF].concat(),
+            [&ORIGIN, &LOCAL_PREF[..], attribute].concat(),
+        ] {
+            let mut wire = vec![0x00, 0x00, 0x00, attributes.len() as u8];
+            wire.extend(attributes);
+            let mut ctx = BgpParsingContext::new(
+                true,
+                HashMap::new(),
+                HashMap::new(),
+                true,
+                true,
+                true,
+                false,
+            );
+            let update = BgpUpdateMessage::parse(&mut SliceReader::new(&wire), &mut ctx);
+            assert_eq!(
+                update.as_ref().map(|update| update.path_attributes()),
+                Ok(&expected[..]),
+                "{name}: {wire:02x?}"
+            );
+            assert_eq!(ctx.parsing_errors().path_attr_errors().len(), 1, "{name}");
+        }
+    }
+}
+
+/// RFC 7606 Section 4: the NLRI must be found even if the attributes preceding
+/// it exceed the Total Attribute Length.
+#[test]
+fn test_path_attribute_longer_than_update() {
+    let malformed: [(&str, &[u8]); 5] = [
+        ("communities", &[0xc0, 8, 0xff, 0, 1, 0, 1]),
+        ("aggregator", &[0xc0, 7, 0xff, 0, 0, 0, 1, 10, 0, 0, 1]),
+        ("atomic aggregate", &[0x40, 6, 1]),
+        ("missing length", &[0x40, 6]),
+        ("missing type", &[0x40]),
+    ];
+    for (name, attribute) in malformed {
+        let attributes = [&[0x40, 0x01, 0x01, 0x00], attribute].concat();
+        let mut wire = vec![0x00, 0x00, 0x00, attributes.len() as u8];
+        wire.extend(attributes);
+        wire.extend([0x18, 0x0a, 0x00, 0x01]);
+        let mut ctx = BgpParsingContext::new(
+            true,
+            HashMap::new(),
+            HashMap::new(),
+            true,
+            true,
+            true,
+            false,
+        );
+        let update = BgpUpdateMessage::parse(&mut SliceReader::new(&wire), &mut ctx);
+        let expected = BgpUpdateMessage::new(
+            vec![],
+            vec![
+                PathAttribute::from(
+                    false,
+                    true,
+                    false,
+                    false,
+                    PathAttributeValue::Origin(Origin::IGP),
+                )
+                .unwrap(),
+            ],
+            vec![Ipv4UnicastAddress::new_no_path_id(
+                Ipv4Unicast::from_net(Ipv4Net::from_str("10.0.1.0/24").unwrap()).unwrap(),
+            )],
+        );
+        assert_eq!(update.as_ref(), Ok(&expected), "{name}");
+        // The error that is always handled as "treat-as-withdraw"
+        assert!(
+            matches!(
+                ctx.parsing_errors().path_attr_errors().last(),
+                Some(PathAttributeParsingError::Parse(
+                    ParseError::UnexpectedEof { .. }
+                ))
+            ),
+            "{name}"
+        );
+    }
 }
