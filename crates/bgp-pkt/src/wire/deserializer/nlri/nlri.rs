@@ -16,8 +16,8 @@
 use crate::iana::{L2EvpnRouteTypeCode, RouteDistinguisherTypeCode};
 use crate::nlri::*;
 use crate::wire::serializer::nlri::{
-    IPV4_LEN_BITS, IPV6_LEN, IPV6_LEN_BITS, LABELED_IPV4_LEN, LABELED_IPV6_LEN,
-    MAC_ADDRESS_LEN_BITS, MPLS_LABEL_LEN_BITS, RD_LEN,
+    IPV4_LEN_BITS, IPV6_LEN_BITS, LABELED_IPV4_LEN, LABELED_IPV6_LEN,
+    LABELED_IPV6_WITH_LINK_LOCAL_LEN, MAC_ADDRESS_LEN_BITS, MPLS_LABEL_LEN_BITS, RD_LEN,
 };
 use ipnet::{Ipv4Net, Ipv6Net};
 use netgauze_parse_utils::common::{Ipv4PrefixParsingError, Ipv6PrefixParsingError};
@@ -141,7 +141,11 @@ impl<'a> ParseFrom<'a> for LabeledIpv6NextHop {
         let rd = RouteDistinguisher::parse(cur)?;
         let ip = cur.read_u128_be()?;
         let next_hop = Ipv6Addr::from(ip);
-        let local = if cur.remaining() == IPV6_LEN as usize {
+        // [RFC4659](https://datatracker.ietf.org/doc/html/rfc4659) Section 3.2.1.1:
+        // the link-local address has its own route distinguisher, which is
+        // always zero.
+        let local = if cur.remaining() == LABELED_IPV6_LEN as usize {
+            let _ = cur.read_u64_be()?;
             let ip = cur.read_u128_be()?;
             Some(Ipv6Addr::from(ip))
         } else {
@@ -157,7 +161,7 @@ pub enum LabeledNextHopParsingError {
     Parse(#[from] ParseError),
 
     #[error(
-        "invalid labeled next hop length {len} at byte offset {offset} (expected {LABELED_IPV4_LEN} or {LABELED_IPV6_LEN})"
+        "invalid labeled next hop length {len} at byte offset {offset} (expected {LABELED_IPV4_LEN}, {LABELED_IPV6_LEN}, or {LABELED_IPV6_WITH_LINK_LOCAL_LEN})"
     )]
     InvalidLength { offset: usize, len: u8 },
 
@@ -178,7 +182,7 @@ impl<'a> ParseFrom<'a> for LabeledNextHop {
         if prefix_len == LABELED_IPV4_LEN {
             let labeled_ipv4 = LabeledIpv4NextHop::parse(&mut address_buf)?;
             Ok(LabeledNextHop::Ipv4(labeled_ipv4))
-        } else if prefix_len == LABELED_IPV6_LEN {
+        } else if prefix_len == LABELED_IPV6_LEN || prefix_len == LABELED_IPV6_WITH_LINK_LOCAL_LEN {
             let labeled_ipv6 = LabeledIpv6NextHop::parse(&mut address_buf)?;
             Ok(LabeledNextHop::Ipv6(labeled_ipv6))
         } else {
