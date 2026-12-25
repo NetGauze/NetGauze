@@ -27,8 +27,9 @@ use crate::connection::ConnectionConfig;
 use crate::events::{ConnectionEvent, UpdateTreatment};
 use crate::fsm::FsmStateError;
 use crate::tests::*;
+use netgauze_bgp_pkt::capabilities::{BgpCapability, FourOctetAsCapability, MultipleLabel};
 use netgauze_bgp_pkt::nlri::{Ipv4NlriMplsLabelsAddress, MplsLabel};
-use netgauze_bgp_pkt::open::BgpOpenMessage;
+use netgauze_bgp_pkt::open::{BgpOpenMessage, BgpOpenMessageParameter};
 use netgauze_bgp_pkt::path_attribute::{MpReach, PathAttribute, PathAttributeValue};
 use netgauze_bgp_pkt::update::BgpUpdateMessage;
 use netgauze_bgp_pkt::wire::deserializer::BgpParsingContext;
@@ -501,6 +502,15 @@ fn test_malformed_update_treatment() {
     }
 }
 
+/// Update binding 10.0.0.0/8 to labels 100, 200, and 300
+const THREE_LABELS_UPDATE: [u8; 40] = [
+    0x00, 0x00, 0x00, 0x24, // no withdrawn routes, length of the attributes
+    0x80, 0x0e, 0x14, 0x00, 0x01, 0x04, 0x04, 0x0a, 0x0a, 0x0a, 0x0a, 0x00, // MP_REACH
+    0x50, 0x00, 0x06, 0x40, 0x00, 0x0c, 0x80, 0x00, 0x12, 0xc1, 0x0a, // NLRI
+    0x40, 0x01, 0x01, 0x00, // origin
+    0x40, 0x02, 0x06, 0x02, 0x01, 0x00, 0x00, 0x00, 0x64, // AS path
+];
+
 /// RFC 8277: more labels than what we announced is "treat-as-withdraw", and the
 /// prefixes to withdraw are in the update.
 #[test]
@@ -508,13 +518,6 @@ fn test_label_stack_limit_exceeded_treatment() {
     const LABEL_100: [u8; 3] = [0x00, 0x06, 0x40];
     const LABEL_200: [u8; 3] = [0x00, 0x0c, 0x80];
     const LABEL_300_BOTTOM: [u8; 3] = [0x00, 0x12, 0xc1];
-    let wire = [
-        0x00, 0x00, 0x00, 0x24, // no withdrawn routes, length of the attributes
-        0x80, 0x0e, 0x14, 0x00, 0x01, 0x04, 0x04, 0x0a, 0x0a, 0x0a, 0x0a, 0x00, // MP_REACH
-        0x50, 0x00, 0x06, 0x40, 0x00, 0x0c, 0x80, 0x00, 0x12, 0xc1, 0x0a, // NLRI
-        0x40, 0x01, 0x01, 0x00, // origin
-        0x40, 0x02, 0x06, 0x02, 0x01, 0x00, 0x00, 0x00, 0x64, // AS path
-    ];
     let mp_reach = PathAttribute::from(
         true,
         false,
@@ -541,10 +544,77 @@ fn test_label_stack_limit_exceeded_treatment() {
         (2, UpdateTreatment::TreatAsWithdraw),
     ] {
         let mut ctx = tolerant_ctx(HashMap::from([(AddressType::Ipv4NlriMplsLabels, limit)]));
-        let update = BgpUpdateMessage::parse(&mut SliceReader::new(&wire), &mut ctx).unwrap();
+        let update =
+            BgpUpdateMessage::parse(&mut SliceReader::new(&THREE_LABELS_UPDATE), &mut ctx).unwrap();
         assert_eq!(update.path_attributes().first(), Some(&mp_reach));
         let event = handle_update_message::<SocketAddr>(update.clone(), ctx.reset_parsing_errors());
         assert_eq!(event, Some(ConnectionEvent::UpdateMsg(update, expected)));
+    }
+}
+
+/// RFC 8277: the limit is the count in the open message that we sent, whatever
+/// the peer announced.
+#[tokio::test]
+async fn test_label_stack_limit_from_open_messages() {
+    let capabilities = |count| {
+        vec![
+            BgpCapability::FourOctetAs(FourOctetAsCapability::new(PEER_AS)),
+            BgpCapability::MultipleLabels(Box::new([MultipleLabel::new(
+                AddressType::Ipv4NlriMplsLabels,
+                count,
+            )])),
+        ]
+    };
+    let open = |my_as: u32, bgp_id, count| {
+        BgpOpenMessage::new(
+            my_as as u16,
+            HOLD_TIME,
+            bgp_id,
+            vec![BgpOpenMessageParameter::Capabilities(
+                capabilities(count).into_boxed_slice(),
+            )],
+        )
+    };
+    let mut wire = vec![0xff; 16];
+    wire.extend([0x00, 19 + THREE_LABELS_UPDATE.len() as u8, 0x02]);
+    wire.extend(THREE_LABELS_UPDATE);
+    let mut ctx = tolerant_ctx(HashMap::from([(AddressType::Ipv4NlriMplsLabels, 3)]));
+    let update =
+        BgpUpdateMessage::parse(&mut SliceReader::new(&THREE_LABELS_UPDATE), &mut ctx).unwrap();
+
+    // (count we send, count the peer sends, treatment of the update)
+    for (sent, received, expected) in [
+        (3, 2, UpdateTreatment::Normal),
+        (2, 16, UpdateTreatment::TreatAsWithdraw),
+    ] {
+        let mut policy = EchoCapabilitiesPolicy::new(
+            MY_AS,
+            false,
+            MY_BGP_ID,
+            HOLD_TIME,
+            capabilities(sent),
+            Vec::new(),
+        );
+        let io = BgpIoMockBuilder::new()
+            .write(BgpMessage::Open(open(MY_AS, MY_BGP_ID, sent)))
+            .read(BgpMessage::Open(open(PEER_AS, PEER_BGP_ID, received)))
+            .write(BgpMessage::KeepAlive)
+            .read(BgpMessage::KeepAlive)
+            .read_u8(&wire)
+            .build();
+        let config = ConnectionConfigBuilder::new()
+            .open_delay_timer_duration(0)
+            .build();
+        let mut connection = get_connection(io, &mut policy, config).await.unwrap();
+        while connection.state() != ConnectionState::Established {
+            let event = connection.next().await.unwrap();
+            connection.handle_event(&mut policy, event).await.unwrap();
+        }
+        assert_eq!(
+            connection.next().await,
+            Some(ConnectionEvent::UpdateMsg(update.clone(), expected)),
+            "sent {sent}, received {received}"
+        );
     }
 }
 
