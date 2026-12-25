@@ -51,6 +51,7 @@ pub(crate) const EXTENDED_LENGTH_PATH_ATTRIBUTE_MASK: u8 = 0x10;
 pub(crate) const ORIGIN_LEN: u16 = 1;
 pub(crate) const NEXT_HOP_LEN: u16 = 4;
 pub(crate) const MULTI_EXIT_DISCRIMINATOR_LEN: u16 = 4;
+pub(crate) const ORIGINATOR_LEN: u16 = 4;
 pub(crate) const LOCAL_PREFERENCE_LEN: u16 = 4;
 pub(crate) const ATOMIC_AGGREGATE_LEN: u16 = 0;
 pub(crate) const AS2_AGGREGATOR_LEN: u16 = 6;
@@ -1508,19 +1509,28 @@ impl<'a> ParseFromWithOneInput<'a, bool> for LargeCommunities {
 pub enum OriginatorParsingError {
     #[error("{0}")]
     Parse(#[from] ParseError),
+    #[error(
+        "invalid ORIGINATOR_ID attribute length {length} at byte offset {offset} (expected {ORIGINATOR_LEN})"
+    )]
+    InvalidOriginatorLength {
+        offset: usize,
+        length: PathAttributeLength,
+    },
 }
 
 impl<'a> ParseFromWithOneInput<'a, bool> for Originator {
     type Error = OriginatorParsingError;
     fn parse(cur: &mut SliceReader<'a>, extended_length: bool) -> Result<Self, Self::Error> {
-        let mut data_buf = if extended_length {
-            let len = cur.read_u16_be()?;
-            cur.take_slice(len as usize)?
+        let offset = cur.offset();
+        let length = if extended_length {
+            PathAttributeLength::U16(cur.read_u16_be()?)
         } else {
-            let len = cur.read_u8()?;
-            cur.take_slice(len as usize)?
+            PathAttributeLength::U8(cur.read_u8()?)
         };
-        let id = data_buf.read_u32_be()?;
+        if !check_length(length, ORIGINATOR_LEN) {
+            return Err(OriginatorParsingError::InvalidOriginatorLength { offset, length });
+        }
+        let id = cur.read_u32_be()?;
         Ok(Originator::new(Ipv4Addr::from(id)))
     }
 }
