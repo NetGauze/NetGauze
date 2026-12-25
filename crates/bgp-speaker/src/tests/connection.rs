@@ -638,7 +638,7 @@ fn test_mandatory_attributes_treatment() {
     const NLRI: &[u8] = &[0x18, 0x0a, 0x00, 0x01];
     // (path attributes, NLRI, treatment)
     type Case = (&'static [&'static [u8]], &'static [u8], UpdateTreatment);
-    let cases: [Case; 14] = [
+    let cases: [Case; 18] = [
         (&[ORIGIN, AS_PATH, NEXT_HOP], NLRI, UpdateTreatment::Normal),
         (&[AS_PATH, NEXT_HOP], NLRI, UpdateTreatment::TreatAsWithdraw),
         (&[ORIGIN, NEXT_HOP], NLRI, UpdateTreatment::TreatAsWithdraw),
@@ -669,6 +669,27 @@ fn test_mandatory_attributes_treatment() {
         (&[MP_REACH, ORIGIN, AS_PATH], &[], UpdateTreatment::Normal),
         (&[MP_REACH, AS_PATH], &[], UpdateTreatment::TreatAsWithdraw),
         (&[MP_REACH, ORIGIN], &[], UpdateTreatment::TreatAsWithdraw),
+        // but it is for the prefixes in the NLRI field of the same message
+        (
+            &[MP_REACH, ORIGIN, AS_PATH],
+            NLRI,
+            UpdateTreatment::TreatAsWithdraw,
+        ),
+        (
+            &[MP_UNREACH, ORIGIN, AS_PATH],
+            NLRI,
+            UpdateTreatment::TreatAsWithdraw,
+        ),
+        (
+            &[MP_REACH, ORIGIN, AS_PATH, NEXT_HOP],
+            NLRI,
+            UpdateTreatment::Normal,
+        ),
+        (
+            &[MP_UNREACH, ORIGIN, AS_PATH, NEXT_HOP],
+            NLRI,
+            UpdateTreatment::Normal,
+        ),
         // nothing is mandatory without reachable NLRI
         (&[MP_UNREACH], &[], UpdateTreatment::Normal),
         // End-of-RIB
