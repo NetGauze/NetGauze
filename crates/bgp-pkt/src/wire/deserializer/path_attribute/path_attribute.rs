@@ -664,8 +664,8 @@ pub enum MpReachParsingError {
 /// announced it can process.
 ///
 /// [RFC8277](https://datatracker.ietf.org/doc/html/rfc8277) Section 2.1: such
-/// an update MUST be handled as "treat-as-withdraw". That needs the prefixes, so
-/// this is checked on an already parsed attribute.
+/// an update MUST be handled as "treat-as-withdraw". That needs the prefixes,
+/// so this is checked on an already parsed attribute.
 pub(crate) fn check_label_stack_limit(
     offset: usize,
     mp_reach: &MpReach,
