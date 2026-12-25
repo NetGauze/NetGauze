@@ -40,6 +40,9 @@ pub(crate) const L2_EVPN_IPV6_PREFIX_ROUTE_LEN: usize = 58;
 pub enum MplsLabelParsingError {
     #[error("{0}")]
     Parse(#[from] ParseError),
+
+    #[error("label stack at byte offset {offset} is deeper than the negotiated limit of {limit}")]
+    LabelStackLimitExceeded { offset: usize, limit: u8 },
 }
 
 impl<'a> ParseFrom<'a> for MplsLabel {
@@ -1202,52 +1205,63 @@ fn strip_label_stack_len(nlri_len: u8, label_stack: &[MplsLabel]) -> Option<u8> 
     nlri_len.checked_sub(labels_len)
 }
 
-/// Counts how many labels a label stack contains, without allocating,
-/// mirroring [parse_mpls_label_stack]'s own stop condition (a
-/// bottom-of-stack bit or the multiple-labels limit). `MplsLabel` is a bare
-/// 3-byte record, so peeking it costs nothing.
+/// Counts how many labels a label stack contains, without allocating, up to
+/// the bottom-of-stack bit or `labels_limit`. `MplsLabel` is a bare 3-byte
+/// record, so peeking it costs nothing.
 ///
 /// Purely advisory: a truncated buffer just stops the count early rather
 /// than returning an error, so it never changes what error the real
 /// parsing loop reports — only the capacity hint.
 #[inline]
-fn count_mpls_labels(mut cur: SliceReader<'_>, mut labels_limit: u8) -> usize {
+fn count_mpls_labels(mut cur: SliceReader<'_>, labels_limit: u8) -> usize {
     let mut count = 0usize;
-    let mut is_bottom = false;
-    while !is_bottom && labels_limit > 0 {
+    while labels_limit == u8::MAX || count < labels_limit as usize {
         let Ok(label) = MplsLabel::parse(&mut cur) else {
             break;
         };
-        if labels_limit != u8::MAX {
-            labels_limit -= 1;
-        }
-        is_bottom = label.is_bottom();
         count += 1;
+        if label.is_bottom() {
+            break;
+        }
     }
     count
 }
 
+/// Parse the labels preceding the prefix in a labeled NLRI as defined by
+/// [RFC8277](https://datatracker.ietf.org/doc/html/rfc8277).
+///
+/// `multiple_labels_limit` is the number of labels the receiver of the message
+/// announced it can process if the Multiple Labels Capability is negotiated
+/// (255 for no limit), otherwise it's one.
 #[inline]
 fn parse_mpls_label_stack(
     cur: &mut SliceReader<'_>,
     is_unreach: bool,
-    mut multiple_labels_limit: u8,
+    multiple_labels_limit: u8,
 ) -> Result<Vec<MplsLabel>, MplsLabelParsingError> {
-    // RFC 8277 Section 2.4: a withdrawal always carries a single three octets
+    // Section 2.4: a withdrawal always carries a single three octets
     // Compatibility field, and its value (including what would be the S bit)
     // MUST be ignored.
-    if is_unreach {
+    // Section 2.2: without the capability there's always a single label, and
+    // its S bit MUST be ignored.
+    if is_unreach || multiple_labels_limit <= 1 {
         return Ok(vec![MplsLabel::parse(cur)?]);
     }
+    // Section 2.3: the stack ends at the label with the S bit set.
+    let offset = cur.offset();
     let mut label_stack = Vec::with_capacity(count_mpls_labels(*cur, multiple_labels_limit));
-    let mut is_bottom = false;
-    while !is_bottom && multiple_labels_limit > 0 {
+    loop {
         let label = MplsLabel::parse(cur)?;
-        if multiple_labels_limit != u8::MAX {
-            multiple_labels_limit -= 1;
-        }
-        is_bottom = label.is_bottom();
         label_stack.push(label);
+        if label.is_bottom() {
+            return Ok(label_stack);
+        }
+        if multiple_labels_limit != u8::MAX && label_stack.len() >= multiple_labels_limit as usize {
+            // What follows is another label, not the prefix.
+            return Err(MplsLabelParsingError::LabelStackLimitExceeded {
+                offset,
+                limit: multiple_labels_limit,
+            });
+        }
     }
-    Ok(label_stack)
 }
