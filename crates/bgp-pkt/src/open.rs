@@ -14,8 +14,10 @@
 // limitations under the License.
 
 //! Representations for BGP Open message
-use crate::capabilities::BgpCapability;
+use crate::capabilities::{BgpCapability, MultipleLabel};
 use crate::{Deserialize, Serialize};
+use netgauze_iana::address_family::AddressType;
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
 pub const BGP_VERSION: u8 = 4;
@@ -112,6 +114,21 @@ impl BgpOpenMessage {
                 BgpOpenMessageParameter::Capabilities(capabilities_vec) => capabilities_vec,
             })
             .collect()
+    }
+
+    /// Number of labels per address type that the sender of this message can
+    /// process in a received update, see [MultipleLabel::limits].
+    ///
+    /// [RFC8277](https://datatracker.ietf.org/doc/html/rfc8277): only the
+    /// first copy of the Multiple Labels Capability is significant.
+    pub fn multiple_labels(&self) -> HashMap<AddressType, u8> {
+        self.capabilities()
+            .into_iter()
+            .find_map(|cap| match cap {
+                BgpCapability::MultipleLabels(labels) => Some(MultipleLabel::limits(labels)),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 }
 
