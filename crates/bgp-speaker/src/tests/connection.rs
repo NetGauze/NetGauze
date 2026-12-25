@@ -498,3 +498,76 @@ fn test_malformed_update_treatment() {
         );
     }
 }
+
+/// RFC 7606: a mandatory attribute that is missing or malformed is
+/// "treat-as-withdraw", and doesn't terminate the session.
+#[test]
+fn test_mandatory_attributes_treatment() {
+    const ORIGIN: &[u8] = &[0x40, 0x01, 0x01, 0x00];
+    const AS_PATH: &[u8] = &[0x40, 0x02, 0x06, 0x02, 0x01, 0x00, 0x00, 0x00, 0x64];
+    const NEXT_HOP: &[u8] = &[0x40, 0x03, 0x04, 0x0a, 0x00, 0x00, 0x01];
+    const BAD_ORIGIN: &[u8] = &[0x40, 0x01, 0x02, 0x00, 0x00];
+    const BAD_AS_PATH: &[u8] = &[0x40, 0x02, 0x03, 0x09, 0x00, 0x00];
+    const BAD_NEXT_HOP: &[u8] = &[0x40, 0x03, 0x03, 0x0a, 0x00, 0x00];
+    // Undefined AFI
+    const BAD_MP_REACH: &[u8] = &[0x80, 0x0e, 0x05, 0xff, 0xf0, 0x01, 0x00, 0x00];
+    const MP_REACH: &[u8] = &[
+        0x80, 0x0e, 0x0d, 0x00, 0x01, 0x01, 0x04, 0x0a, 0x00, 0x00, 0x01, 0x00, 0x18, 0x0a, 0x00,
+        0x02,
+    ];
+    const MP_UNREACH: &[u8] = &[0x80, 0x0f, 0x07, 0x00, 0x01, 0x01, 0x18, 0x0a, 0x00, 0x02];
+    const NLRI: &[u8] = &[0x18, 0x0a, 0x00, 0x01];
+    // (path attributes, NLRI, treatment)
+    type Case = (&'static [&'static [u8]], &'static [u8], UpdateTreatment);
+    let cases: [Case; 14] = [
+        (&[ORIGIN, AS_PATH, NEXT_HOP], NLRI, UpdateTreatment::Normal),
+        (&[AS_PATH, NEXT_HOP], NLRI, UpdateTreatment::TreatAsWithdraw),
+        (&[ORIGIN, NEXT_HOP], NLRI, UpdateTreatment::TreatAsWithdraw),
+        (&[ORIGIN, AS_PATH], NLRI, UpdateTreatment::TreatAsWithdraw),
+        (&[], NLRI, UpdateTreatment::TreatAsWithdraw),
+        (
+            &[BAD_ORIGIN, AS_PATH, NEXT_HOP],
+            NLRI,
+            UpdateTreatment::TreatAsWithdraw,
+        ),
+        (
+            &[ORIGIN, BAD_AS_PATH, NEXT_HOP],
+            NLRI,
+            UpdateTreatment::TreatAsWithdraw,
+        ),
+        (
+            &[ORIGIN, AS_PATH, BAD_NEXT_HOP],
+            NLRI,
+            UpdateTreatment::TreatAsWithdraw,
+        ),
+        // a stronger treatment is not replaced
+        (
+            &[BAD_MP_REACH, AS_PATH],
+            NLRI,
+            UpdateTreatment::SessionReset,
+        ),
+        // next hop is not needed with BGP-MP
+        (&[MP_REACH, ORIGIN, AS_PATH], &[], UpdateTreatment::Normal),
+        (&[MP_REACH, AS_PATH], &[], UpdateTreatment::TreatAsWithdraw),
+        (&[MP_REACH, ORIGIN], &[], UpdateTreatment::TreatAsWithdraw),
+        // nothing is mandatory without reachable NLRI
+        (&[MP_UNREACH], &[], UpdateTreatment::Normal),
+        // End-of-RIB
+        (&[], &[], UpdateTreatment::Normal),
+    ];
+    for (attributes, nlri, expected) in cases {
+        let attributes = attributes.concat();
+        // no withdrawn routes
+        let mut wire = vec![0x00, 0x00, 0x00, attributes.len() as u8];
+        wire.extend(attributes);
+        wire.extend(nlri);
+        let mut ctx = tolerant_ctx(HashMap::new());
+        let update = BgpUpdateMessage::parse(&mut SliceReader::new(&wire), &mut ctx).unwrap();
+        let event = handle_update_message::<SocketAddr>(update.clone(), ctx.reset_parsing_errors());
+        assert_eq!(
+            event,
+            Some(ConnectionEvent::UpdateMsg(update, expected)),
+            "{wire:02x?}"
+        );
+    }
+}
