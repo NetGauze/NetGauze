@@ -964,16 +964,21 @@ impl WritablePduWithOneInput<bool, MpReachWritingError> for MpReach {
                 let nlri_len: usize = nlri.iter().map(|x| x.len()).sum();
                 next_hop_len + 1 + nlri_len
             }
-            Self::BgpLs { nlri, next_hop } => {
+            Self::BgpLs {
+                nlri,
+                next_hop,
+                next_hop_local,
+            } => {
                 let next_hop_len = if next_hop.is_ipv4() {
                     IPV4_LEN as usize
                 } else {
                     IPV6_LEN as usize
                 };
+                let local_len: usize = next_hop_local.map(|_| IPV6_LEN as usize).unwrap_or(0);
 
                 let ls_nlri_len: usize = nlri.iter().map(&BgpLsNlri::len).sum();
 
-                next_hop_len + 1 /* next-hop prefix length */
+                next_hop_len + local_len + 1 /* next-hop prefix length */
                     + ls_nlri_len
             }
             Self::BgpLsVpn { nlri, next_hop } => {
@@ -1209,10 +1214,27 @@ impl WritablePduWithOneInput<bool, MpReachWritingError> for MpReach {
                     nlri.write(writer)?
                 }
             }
-            Self::BgpLs { next_hop, nlri } => {
+            Self::BgpLs {
+                next_hop,
+                next_hop_local,
+                nlri,
+            } => {
                 writer.write_all(&u16::from(self.afi()).to_be_bytes())?;
                 writer.write_all(&[self.safi().into()])?;
-                next_hop.write(writer)?;
+                let next_hop_len = if next_hop.is_ipv4() {
+                    IPV4_LEN
+                } else {
+                    IPV6_LEN
+                };
+                let local_len = next_hop_local.map(|_| IPV6_LEN).unwrap_or(0);
+                writer.write_all(&[next_hop_len + local_len])?;
+                match next_hop {
+                    IpAddr::V4(addr) => writer.write_all(&addr.octets())?,
+                    IpAddr::V6(addr) => writer.write_all(&addr.octets())?,
+                }
+                if let Some(local) = next_hop_local {
+                    writer.write_all(&local.octets())?;
+                }
                 writer.write_all(&[0])?;
                 for nlri in nlri {
                     nlri.write(writer)?;
