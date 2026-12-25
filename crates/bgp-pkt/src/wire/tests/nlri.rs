@@ -164,6 +164,33 @@ fn test_labeled_ipv6_next_hop() -> Result<(), LabeledNextHopWritingError> {
 }
 
 #[test]
+fn test_labeled_ipv6_next_hop_link_local() -> Result<(), LabeledNextHopWritingError> {
+    let good_wire = [
+        0x30, // length
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // RD
+        0xfc, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // global
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, //
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // RD
+        0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // link-local
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, //
+    ];
+    // the link-local address without its RD
+    let mut bad_wire = [0x00; 41];
+    bad_wire[0] = 40;
+
+    let good = LabeledNextHop::Ipv6(LabeledIpv6NextHop::new(
+        RouteDistinguisher::As2Administrator { asn2: 0, number: 0 },
+        Ipv6Addr::from_str("fc00::1").unwrap(),
+        Some(Ipv6Addr::from_str("fe80::2").unwrap()),
+    ));
+    let bad = LabeledNextHopParsingError::InvalidLength { offset: 0, len: 40 };
+    test_parsed_completely_bytes_reader(&good_wire, &good);
+    test_parse_error_bytes_reader::<LabeledNextHop, LabeledNextHopParsingError>(&bad_wire, &bad);
+    test_write(&good, &good_wire)?;
+    Ok(())
+}
+
+#[test]
 fn test_ipv4_mpls_vpn_unicast() -> Result<(), Ipv4MplsVpnUnicastAddressWritingError> {
     let good_wire = [
         0x70, 0x00, 0x41, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0xc0, 0xa8, 0x01,

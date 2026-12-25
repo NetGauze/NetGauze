@@ -28,6 +28,7 @@ pub(crate) const IPV6_LEN: u8 = 16;
 pub(crate) const IPV6_WITH_LINK_LOCAL_LEN: u8 = 32;
 pub(crate) const IPV6_LEN_BITS: u8 = 128;
 pub(crate) const LABELED_IPV6_LEN: u8 = RD_LEN + IPV6_LEN;
+pub(crate) const LABELED_IPV6_WITH_LINK_LOCAL_LEN: u8 = 2 * LABELED_IPV6_LEN;
 pub(crate) const MPLS_LABEL_LEN_BITS: u8 = 24;
 pub(crate) const MAC_ADDRESS_LEN_BITS: u8 = 48;
 
@@ -110,12 +111,20 @@ impl WritablePdu<LabeledIpv6NextHopWritingError> for LabeledIpv6NextHop {
     const BASE_LENGTH: usize = LABELED_IPV6_LEN as usize;
 
     fn len(&self) -> usize {
-        Self::BASE_LENGTH
+        match self.next_hop_local() {
+            Some(_) => LABELED_IPV6_WITH_LINK_LOCAL_LEN as usize,
+            None => Self::BASE_LENGTH,
+        }
     }
 
     fn write<T: Write>(&self, writer: &mut T) -> Result<(), LabeledIpv6NextHopWritingError> {
         self.rd().write(writer)?;
         writer.write_all(&self.next_hop().octets())?;
+        if let Some(local) = self.next_hop_local() {
+            // the route distinguisher of the link-local address is always zero
+            writer.write_all(&[0; RD_LEN as usize])?;
+            writer.write_all(&local.octets())?;
+        }
         Ok(())
     }
 }

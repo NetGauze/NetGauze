@@ -1864,6 +1864,84 @@ fn test_parse_path_attribute_mp_unreach_nlri_ipv6_multicast()
     Ok(())
 }
 
+/// Sent by FRR 10.7.0 to a peer on the same subnet, see
+/// `assets/pcaps/bgp/multiple-labels/exabgp-to-frr.pcap`.
+#[test]
+fn test_mp_reach_labeled_vpn_ipv6_link_local_next_hop() -> Result<(), PathAttributeWritingError> {
+    let good_wire = [
+        0x90, 0x0e, 0x00, 0x49, 0x00, 0x02, 0x80, // MP_REACH
+        0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x00, 0x10, 0x00, 0x10,
+        0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, // global next hop
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x74, 0x83, 0xff, 0xfe, 0xea, 0x67, 0xa2, // link-local next hop
+        0x00, 0x98, 0x00, 0x06, 0x43, 0x00, 0x00, 0xfd, 0xe9, 0x00, 0x00, 0x00, 0x01, 0x20, 0x01,
+        0x0d, 0xb8, 0x00, 0x03, 0x00, 0x00, // NLRI
+    ];
+    let good = PathAttribute::from(
+        true,
+        false,
+        false,
+        true,
+        PathAttributeValue::MpReach(MpReach::Ipv6MplsVpnUnicast {
+            next_hop: LabeledNextHop::Ipv6(LabeledIpv6NextHop::new(
+                RouteDistinguisher::As2Administrator { asn2: 0, number: 0 },
+                Ipv6Addr::from_str("fd00:10:10:10::3").unwrap(),
+                Some(Ipv6Addr::from_str("fe80::74:83ff:feea:67a2").unwrap()),
+            )),
+            nlri: Box::new([Ipv6MplsVpnUnicastAddress::new_no_path_id(
+                RouteDistinguisher::As2Administrator {
+                    asn2: 65001,
+                    number: 1,
+                },
+                vec![MplsLabel::new([0x00, 0x06, 0x43])],
+                Ipv6Unicast::from_net(Ipv6Net::from_str("2001:db8:3::/64").unwrap()).unwrap(),
+            )]),
+        }),
+    )
+    .unwrap();
+    test_parsed_completely_with_one_input_bytes_reader(
+        &good_wire,
+        &mut BgpParsingContext::default(),
+        &good,
+    );
+    test_write(&good, &good_wire)?;
+    Ok(())
+}
+
+#[test]
+fn test_mp_reach_bgp_ls_vpn_link_local_next_hop() -> Result<(), PathAttributeWritingError> {
+    let good_wire = [
+        0x80, 0x0e, 0x35, 0x40, 0x04, 0x48, // MP_REACH
+        0x30, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, // global next hop
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xfe, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, // link-local next hop
+        0x00, // reserved
+    ];
+    let good = PathAttribute::from(
+        true,
+        false,
+        false,
+        false,
+        PathAttributeValue::MpReach(MpReach::BgpLsVpn {
+            next_hop: LabeledNextHop::Ipv6(LabeledIpv6NextHop::new(
+                RouteDistinguisher::As2Administrator { asn2: 0, number: 0 },
+                Ipv6Addr::from_str("fc00::1").unwrap(),
+                Some(Ipv6Addr::from_str("fe80::2").unwrap()),
+            )),
+            nlri: Box::new([]),
+        }),
+    )
+    .unwrap();
+    test_parsed_completely_with_one_input_bytes_reader(
+        &good_wire,
+        &mut BgpParsingContext::default(),
+        &good,
+    );
+    test_write(&good, &good_wire)?;
+    Ok(())
+}
+
 #[test]
 fn test_mp_reach_labeled_vpn_ipv4() -> Result<(), PathAttributeWritingError> {
     let good_wire = [

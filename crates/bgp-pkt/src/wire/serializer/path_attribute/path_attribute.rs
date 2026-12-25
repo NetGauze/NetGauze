@@ -1221,14 +1221,7 @@ impl WritablePduWithOneInput<bool, MpReachWritingError> for MpReach {
             Self::BgpLsVpn { next_hop, nlri } => {
                 writer.write_all(&u16::from(self.afi()).to_be_bytes())?;
                 writer.write_all(&[self.safi().into()])?;
-                // The RD of the next-hop is set to all zeros (https://www.rfc-editor.org/rfc/rfc7752#section-3.4)
-                writer.write_all(&[(next_hop.len() - 1) as u8 /* len field */])?;
-                writer.write_all(&[0u8; 8])?;
-                match next_hop.next_hop() {
-                    IpAddr::V4(ip) => writer.write(&ip.octets())?,
-                    IpAddr::V6(ip) => writer.write(&ip.octets())?,
-                };
-
+                next_hop.write(writer)?;
                 writer.write_all(&[0])?;
 
                 for nlri in nlri {
