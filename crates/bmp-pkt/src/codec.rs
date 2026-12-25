@@ -24,7 +24,7 @@ use netgauze_bgp_pkt::BgpMessage;
 use netgauze_iana::address_family::AddressType;
 use std::collections::HashMap;
 
-use crate::wire::deserializer::BmpParsingContext;
+use crate::wire::deserializer::{BmpParsingContext, loc_rib_add_path};
 use netgauze_bgp_pkt::capabilities::AddPathAddressFamily;
 use netgauze_parse_utils::WritablePdu;
 use netgauze_parse_utils::reader::SliceReader;
@@ -106,8 +106,6 @@ impl BmpParsingContext {
             // [RFC 8671 Section 6](https://datatracker.ietf.org/doc/html/rfc8671#section-6).
             let sent_add_path = sent_open.add_path();
             let received_add_path = received_open.add_path();
-            let add_path_in = negotiate_add_path(&received_add_path, &sent_add_path);
-            let add_path_out = negotiate_add_path(&sent_add_path, &received_add_path);
 
             // [RFC 8277 Section 2.1](https://datatracker.ietf.org/doc/html/rfc8277#section-2.1):
             // multiple labels can be used for an address type only if both OPEN
@@ -139,7 +137,9 @@ impl BmpParsingContext {
                 // The open message is duplicated, and there's only one
                 // direction
                 let bgp_ctx = ctx.entry(peer_key).or_default().adj_rib_in_mut();
-                bgp_ctx.add_path_mut().extend(add_path_in);
+                bgp_ctx
+                    .add_path_mut()
+                    .extend(loc_rib_add_path(sent_add_path.values()));
                 bgp_ctx.multiple_labels_mut().extend(multiple_labels);
                 return;
             }
@@ -153,6 +153,8 @@ impl BmpParsingContext {
                 peer_header.peer_as(),
                 received_open.bgp_id(),
             );
+            let add_path_in = negotiate_add_path(&received_add_path, &sent_add_path);
+            let add_path_out = negotiate_add_path(&sent_add_path, &received_add_path);
             for key in [peer_key, received_peer_key] {
                 let peer_ctx = ctx.entry(key).or_default();
                 let adj_rib_in = peer_ctx.adj_rib_in_mut();
@@ -678,7 +680,8 @@ mod add_path_negotiation_tests {
     use crate::PeerHeader;
     use ipnet::Ipv4Net;
     use netgauze_bgp_pkt::capabilities::{
-        AddPathAddressFamily, AddPathCapability, BgpCapability, MultipleLabel,
+        AddPathAddressFamily, AddPathCapability, BgpCapability, FourOctetAsCapability,
+        MultipleLabel,
     };
     use netgauze_bgp_pkt::nlri::{
         Ipv4NlriMplsLabelsAddress, Ipv4Unicast, Ipv4UnicastAddress, MplsLabel,
@@ -995,6 +998,113 @@ mod add_path_negotiation_tests {
                     Ok(Some(msg)),
                     "local {local:?}, remote {remote:?}"
                 );
+            }
+        }
+        Ok(())
+    }
+
+    /// Peer Up and Route Monitoring of a Loc-RIB with the (send, receive) flags
+    /// of ADD-PATH, which are in the Route Monitoring if `stateless` is set.
+    fn loc_rib_messages(
+        add_path: Option<(bool, bool)>,
+        stateless: bool,
+        path_id: Option<u32>,
+    ) -> [BmpMessage; 2] {
+        let capability = add_path.map(|(send, receive)| {
+            BgpCapability::AddPath(AddPathCapability::new([AddPathAddressFamily::new(
+                AddressType::Ipv4Unicast,
+                send,
+                receive,
+            )]))
+        });
+        let peer_header = PeerHeader::new(
+            BmpPeerType::LocRibInstancePeer { filtered: false },
+            None,
+            None,
+            65001,
+            Ipv4Addr::new(1, 1, 1, 1),
+            None,
+        );
+        let mut capabilities = vec![BgpCapability::FourOctetAs(FourOctetAsCapability::new(
+            65001,
+        ))];
+        if !stateless {
+            capabilities.extend(capability.clone());
+        }
+        let open = BgpMessage::Open(BgpOpenMessage::new(
+            65001,
+            0,
+            Ipv4Addr::new(1, 1, 1, 1),
+            vec![BgpOpenMessageParameter::Capabilities(
+                capabilities.into_boxed_slice(),
+            )],
+        ));
+        let peer_up = v3::PeerUpNotificationMessage::build(
+            peer_header.clone(),
+            None,
+            None,
+            None,
+            open.clone(),
+            open,
+            vec![],
+        )
+        .expect("valid peer up");
+        let withdrawn = Ipv4UnicastAddress::new(
+            path_id,
+            Ipv4Unicast::from_net(Ipv4Net::from_str("10.1.0.0/24").unwrap()).unwrap(),
+        );
+        let update = BgpMessage::Update(BgpUpdateMessage::new(vec![withdrawn], vec![], vec![]));
+        if stateless {
+            let tlvs = capability
+                .map(|capability| {
+                    v4::RouteMonitoringTlv::build(
+                        0,
+                        v4::RouteMonitoringTlvValue::StatelessParsing(capability),
+                    )
+                    .unwrap()
+                })
+                .into_iter()
+                .collect::<Vec<_>>();
+            [
+                BmpMessage::V4(v4::BmpMessageValue::PeerUpNotification(peer_up)),
+                BmpMessage::V4(v4::BmpMessageValue::RouteMonitoring(
+                    v4::RouteMonitoringMessage::build(peer_header, update, tlvs).unwrap(),
+                )),
+            ]
+        } else {
+            [
+                BmpMessage::V3(v3::BmpMessageValue::PeerUpNotification(peer_up)),
+                BmpMessage::V3(v3::BmpMessageValue::RouteMonitoring(
+                    v3::RouteMonitoringMessage::build(peer_header, update).unwrap(),
+                )),
+            ]
+        }
+    }
+
+    /// RFC 9069: the presence of the capability is enough for Loc-RIB, in the
+    /// Peer Up or in the Route Monitoring message.
+    #[test]
+    fn test_loc_rib_add_path() -> Result<(), BmpMessageWritingError> {
+        for stateless in [false, true] {
+            for (add_path, path_id) in [
+                (Some((true, false)), Some(1)),
+                (Some((false, true)), Some(1)),
+                (Some((true, true)), Some(1)),
+                (None, None),
+            ] {
+                let messages = loc_rib_messages(add_path, stateless, path_id);
+                let mut codec = BmpCodec::default();
+                let mut buf = BytesMut::new();
+                for msg in &messages {
+                    codec.encode(msg.clone(), &mut buf)?;
+                }
+                for msg in messages {
+                    assert_eq!(
+                        codec.decode(&mut buf),
+                        Ok(Some(msg)),
+                        "{add_path:?}, stateless {stateless}"
+                    );
+                }
             }
         }
         Ok(())

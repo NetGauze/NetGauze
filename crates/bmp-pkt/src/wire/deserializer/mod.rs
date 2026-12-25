@@ -20,7 +20,9 @@ pub mod v4;
 
 use crate::iana::BmpVersion;
 use crate::{BmpMessage, BmpPeerType, PeerKey};
+use netgauze_bgp_pkt::capabilities::AddPathAddressFamily;
 use netgauze_bgp_pkt::wire::deserializer::BgpParsingContext;
+use netgauze_iana::address_family::AddressType;
 use netgauze_parse_utils::error::ParseError;
 use netgauze_parse_utils::reader::SliceReader;
 use netgauze_parse_utils::traits::ParseFromWithOneInput;
@@ -129,6 +131,19 @@ impl BmpPeerParsingContext {
     pub const fn adj_rib_out_mut(&mut self) -> &mut BgpParsingContext {
         &mut self.adj_rib_out
     }
+}
+
+/// Address types with ADD-PATH in the routes of a Loc-RIB
+///
+/// [RFC 9069 Section 5.2](https://datatracker.ietf.org/doc/html/rfc9069#section-5.2):
+/// the presence of the capability is enough. There's no peer to negotiate with,
+/// so whether it's to send or to receive multiple paths doesn't matter.
+pub(crate) fn loc_rib_add_path<'a>(
+    address_families: impl IntoIterator<Item = &'a AddPathAddressFamily>,
+) -> impl Iterator<Item = (AddressType, bool)> {
+    address_families
+        .into_iter()
+        .map(|family| (family.address_type(), family.send() || family.receive()))
 }
 
 #[derive(Debug, Default, Clone)]

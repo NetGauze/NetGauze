@@ -14,8 +14,8 @@
 // limitations under the License.
 
 use crate::iana::BmpMessageType;
-use crate::wire::deserializer::{BmpParsingContext, count_tlvs_t16_l16};
-use crate::{PeerHeader, PeerKey, v3, v4};
+use crate::wire::deserializer::{BmpParsingContext, count_tlvs_t16_l16, loc_rib_add_path};
+use crate::{BmpPeerType, PeerHeader, PeerKey, v3, v4};
 use netgauze_bgp_pkt::BgpMessage;
 use netgauze_bgp_pkt::wire::deserializer::capabilities::BgpCapabilityParsingError;
 use netgauze_bgp_pkt::wire::deserializer::{
@@ -183,8 +183,6 @@ impl<'a> ParseFromWithOneInput<'a, &mut BmpParsingContext> for v4::RouteMonitori
             .get_mut(&peer_header.peer_type());
         bgp_ctx.set_asn4(peer_header.is_asn4());
 
-        let adj_rib_out = peer_header.peer_type().is_adj_rib_out();
-
         // Context represents what we learnt from the BGP Open
         // We do not want to alter it permanently based on TLVs that are
         // punctual in the messages
@@ -212,7 +210,8 @@ impl<'a> ParseFromWithOneInput<'a, &mut BmpParsingContext> for v4::RouteMonitori
                     _ => {}
                 }
 
-                let element = v4::RouteMonitoringTlv::parse(cur, &mut ctx_clone, adj_rib_out)?;
+                let element =
+                    v4::RouteMonitoringTlv::parse(cur, &mut ctx_clone, peer_header.peer_type())?;
                 tlvs.push(element);
             }
 
@@ -272,13 +271,15 @@ pub enum RouteMonitoringTlvParsingError {
     PathMarking(#[from] PathMarkingParsingError),
 }
 
-impl<'a> ParseFromWithTwoInputs<'a, &mut BgpParsingContext, bool> for v4::RouteMonitoringTlv {
+impl<'a> ParseFromWithTwoInputs<'a, &mut BgpParsingContext, BmpPeerType>
+    for v4::RouteMonitoringTlv
+{
     type Error = RouteMonitoringTlvParsingError;
 
     fn parse(
         cur: &mut SliceReader<'a>,
         ctx: &mut BgpParsingContext,
-        adj_rib_out: bool,
+        peer_type: BmpPeerType,
     ) -> Result<Self, Self::Error> {
         let offset = cur.offset();
         // Can't use read_tlv_header_t16_l16 because Index is in the middle of
@@ -322,7 +323,15 @@ impl<'a> ParseFromWithTwoInputs<'a, &mut BgpParsingContext, bool> for v4::RouteM
                 }
                 v4::RouteMonitoringTlvType::StatelessParsing => {
                     let bgp_capability = BgpCapability::parse(&mut data)?;
-                    ctx.update_capabilities(&bgp_capability, adj_rib_out);
+                    match (&bgp_capability, peer_type) {
+                        (
+                            BgpCapability::AddPath(add_path),
+                            BmpPeerType::LocRibInstancePeer { .. },
+                        ) => ctx
+                            .add_path_mut()
+                            .extend(loc_rib_add_path(add_path.address_families())),
+                        _ => ctx.update_capabilities(&bgp_capability, peer_type.is_adj_rib_out()),
+                    }
                     v4::RouteMonitoringTlvValue::StatelessParsing(bgp_capability)
                 }
                 v4::RouteMonitoringTlvType::PathMarking => {
