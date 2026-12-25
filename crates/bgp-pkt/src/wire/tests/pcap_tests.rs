@@ -78,7 +78,7 @@ fn test_bgp_pcap(overwrite: bool, pcap_path: PathBuf) {
     let mut lineno = 1;
     let mut peers = HashMap::new();
     for (src_ip, src_port, dst_ip, dst_port, protocol, value) in iter {
-        if protocol != TransportProtocol::TCP || dst_port != 179 {
+        if protocol != TransportProtocol::TCP || !(dst_port == 179 || src_port == 179) {
             continue;
         }
         let key = (src_ip, src_port, dst_ip, dst_port);
