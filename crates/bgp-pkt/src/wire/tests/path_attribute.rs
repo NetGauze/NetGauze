@@ -1973,6 +1973,36 @@ fn test_mp_reach_bgp_ls_vpn_link_local_next_hop() -> Result<(), PathAttributeWri
     Ok(())
 }
 
+/// The value of an unknown address type has the next hop and the reserved octet
+#[test]
+fn test_mp_reach_unknown_address_type_length() -> Result<(), PathAttributeWritingError> {
+    let good_wire = [
+        0x80, 0x0e, 0x0d, 0x00, 0x01, 0x81, // MP_REACH, IPv4 multicast VPN
+        0x04, 0x0a, 0x00, 0x00, 0x01, // next hop
+        0x00, // reserved
+        0x18, 0x0a, 0x00, 0x01, // NLRI
+    ];
+    let good = PathAttribute::from(
+        true,
+        false,
+        false,
+        false,
+        PathAttributeValue::MpReach(MpReach::Unknown {
+            afi: AddressFamily::IPv4,
+            safi: SubsequentAddressFamily::MulticastBgpMplsVpn,
+            value: Box::new([0x04, 0x0a, 0x00, 0x00, 0x01, 0x00, 0x18, 0x0a, 0x00, 0x01]),
+        }),
+    )
+    .unwrap();
+    test_parsed_completely_with_one_input_bytes_reader(
+        &good_wire,
+        &mut BgpParsingContext::default(),
+        &good,
+    );
+    test_write(&good, &good_wire)?;
+    Ok(())
+}
+
 #[test]
 fn test_mp_reach_labeled_vpn_ipv4() -> Result<(), PathAttributeWritingError> {
     let good_wire = [

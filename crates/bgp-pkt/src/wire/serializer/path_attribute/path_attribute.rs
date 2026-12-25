@@ -992,7 +992,10 @@ impl WritablePduWithOneInput<bool, MpReachWritingError> for MpReach {
                 afi: _,
                 safi: _,
                 value,
-            } => value.len(),
+            } => {
+                // The reserved octet is part of the value
+                return Self::BASE_LENGTH - 1 + usize::from(extended_length) + value.len();
+            }
         };
         Self::BASE_LENGTH + usize::from(extended_length) + payload_len
     }
