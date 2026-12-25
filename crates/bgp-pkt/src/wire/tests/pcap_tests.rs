@@ -75,6 +75,7 @@ fn test_bgp_pcap(overwrite: bool, pcap_path: PathBuf) {
     };
     let pcap_reader = Box::new(LegacyPcapReader::new(165536, pcap_file).unwrap());
     let iter = PcapIter::new(pcap_reader);
+    let mut lineno = 1;
     let mut peers = HashMap::new();
     for (src_ip, src_port, dst_ip, dst_port, protocol, value) in iter {
         if protocol != TransportProtocol::TCP || dst_port != 179 {
@@ -110,8 +111,16 @@ fn test_bgp_pcap(overwrite: bool, pcap_path: PathBuf) {
                     \nExpected output file: {json_path:?}",
                 );
                 let expected = lines.next().expect(&err_msg).expect("Error reading");
+                lineno += 1;
                 assert_eq!(expected, serialized);
             }
         }
+    }
+    if let Some(lines) = lines.as_mut() {
+        let path = json_path.display();
+        assert!(
+            lines.next().is_none(),
+            "Unconsumed expected output starting from line {lineno} at file '{path}' "
+        );
     }
 }
