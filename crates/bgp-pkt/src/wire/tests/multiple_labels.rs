@@ -13,7 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Multiple Labels Capability ([RFC8277](https://datatracker.ietf.org/doc/html/rfc8277)).
+//! Multiple Labels Capability ([RFC8277](https://datatracker.ietf.org/doc/html/rfc8277)),
+//! and capabilities framing ([RFC5492](https://datatracker.ietf.org/doc/html/rfc5492)).
 //! See also the captured sessions in `assets/pcaps/bgp/multiple-labels`.
 
 use crate::BgpOpenMessage;
@@ -24,7 +25,10 @@ use crate::wire::deserializer::capabilities::*;
 use crate::wire::serializer::capabilities::BGPCapabilityWritingError;
 use crate::wire::serializer::open::BgpOpenMessageWritingError;
 use netgauze_iana::address_family::AddressType;
+use netgauze_parse_utils::reader::SliceReader;
 use netgauze_parse_utils::test_helpers::*;
+use netgauze_parse_utils::traits::ParseFromWithOneInput;
+use std::collections::HashMap;
 use std::net::Ipv4Addr;
 
 #[test]
@@ -78,4 +82,37 @@ fn test_capability_followed_by_another() -> Result<(), BgpOpenMessageWritingErro
     );
     test_write(&good, &good_wire)?;
     Ok(())
+}
+
+/// An error in one capability must not affect the ones following it
+#[test]
+fn test_malformed_capabilities_are_skipped() {
+    let wire = [
+        0x04, 0xfd, 0xe9, 0x00, 0xb4, 0x0a, 0x00, 0x00, 0x01, 0x1c, // open header
+        0x02, 0x1a, // capabilities parameter
+        0x01, 0x04, 0xff, 0xf0, 0x00, 0x01, // multi-protocol, undefined AFI
+        0x08, 0x05, 0x00, 0x01, 0x04, 0x03, 0x02, // multiple labels, bad length
+        0x46, 0x01, 0x02, // enhanced route refresh, bad length
+        0x41, 0x04, 0x00, 0x00, 0xfd, 0xe9, // four octets ASN
+        0x02, 0x00, // route refresh
+        0x08, 0x04, // truncated
+    ];
+    let mut ctx = BgpParsingContext::new(
+        true,
+        HashMap::new(),
+        HashMap::new(),
+        false,
+        false,
+        false,
+        false,
+    );
+    let open = BgpOpenMessage::parse(&mut SliceReader::new(&wire), &mut ctx).unwrap();
+    assert_eq!(
+        open.capabilities(),
+        vec![
+            &BgpCapability::FourOctetAs(FourOctetAsCapability::new(65001)),
+            &BgpCapability::RouteRefresh,
+        ]
+    );
+    assert_eq!(ctx.parsing_errors().capability_errors().len(), 4);
 }

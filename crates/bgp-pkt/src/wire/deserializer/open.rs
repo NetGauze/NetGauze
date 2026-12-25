@@ -155,6 +155,15 @@ impl<'a> ParseFromWithOneInput<'a, &mut BgpParsingContext> for BgpOpenMessagePar
     }
 }
 
+/// Move the reader past one capability triple regardless of its value
+#[inline]
+fn skip_capability(cur: &mut SliceReader<'_>) -> Result<(), ParseError> {
+    let _code = cur.read_u8()?;
+    let len = cur.read_u8()?;
+    cur.take_slice(len as usize)?;
+    Ok(())
+}
+
 #[inline]
 fn parse_capability_param<'a>(
     cur: &mut SliceReader<'a>,
@@ -164,9 +173,11 @@ fn parse_capability_param<'a>(
     let mut capabilities_buf = cur.take_slice(len as usize)?;
     let mut capabilities = Vec::with_capacity(deserializer::count_t8_l8_tlvs(capabilities_buf));
     while !capabilities_buf.is_empty() {
-        match BgpCapability::parse(&mut capabilities_buf) {
+        let mut next_buf = capabilities_buf;
+        match BgpCapability::parse(&mut next_buf) {
             Ok(capability) => {
                 capabilities.push(capability);
+                capabilities_buf = next_buf;
             }
             Err(err) => {
                 if !ctx.fail_on_capability_error {
@@ -176,6 +187,11 @@ fn parse_capability_param<'a>(
                     // It will only report a notification if the capability is
                     // understood but not supported by the speaker
                     ctx.parsing_errors.capability_errors.push(err);
+                    // The error could have been raised anywhere in the
+                    // capability, resume from the one after it.
+                    if skip_capability(&mut capabilities_buf).is_err() {
+                        break;
+                    }
                 } else {
                     return Err(BgpParameterParsingError::CapabilityError(err));
                 }
