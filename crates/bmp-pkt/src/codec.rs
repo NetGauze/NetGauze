@@ -23,10 +23,10 @@ use bytes::{Buf, BufMut, BytesMut};
 use netgauze_bgp_pkt::BgpMessage;
 use netgauze_bgp_pkt::capabilities::BgpCapability;
 use netgauze_iana::address_family::AddressType;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::wire::deserializer::BmpParsingContext;
-use netgauze_bgp_pkt::capabilities::{AddPathCapability, MultipleLabel};
+use netgauze_bgp_pkt::capabilities::AddPathCapability;
 use netgauze_parse_utils::WritablePdu;
 use netgauze_parse_utils::reader::SliceReader;
 use netgauze_parse_utils::traits::ParseFromWithOneInput;
@@ -64,32 +64,14 @@ pub struct BmpCodec {
 }
 
 #[inline]
-fn get_caps(
-    capabilities: Vec<&BgpCapability>,
-) -> (Vec<AddPathCapability>, Vec<Box<[MultipleLabel]>>) {
-    let add_path_caps = capabilities
-        .iter()
-        .flat_map(|cap| {
-            if let BgpCapability::AddPath(add_path) = cap {
-                Some(add_path)
-            } else {
-                None
-            }
+fn get_add_path_caps(capabilities: Vec<&BgpCapability>) -> Vec<AddPathCapability> {
+    capabilities
+        .into_iter()
+        .filter_map(|cap| match cap {
+            BgpCapability::AddPath(add_path) => Some(add_path.clone()),
+            _ => None,
         })
-        .cloned()
-        .collect::<Vec<AddPathCapability>>();
-    let multiple_labels_caps = capabilities
-        .iter()
-        .flat_map(|cap| {
-            if let BgpCapability::MultipleLabels(value) = cap {
-                Some(value)
-            } else {
-                None
-            }
-        })
-        .cloned()
-        .collect::<Vec<Box<[MultipleLabel]>>>();
-    (add_path_caps, multiple_labels_caps)
+        .collect()
 }
 
 impl BmpCodec {
@@ -112,10 +94,8 @@ impl BmpParsingContext {
                     _ => return,
                 };
 
-            let send_caps = sent_open.capabilities();
-            let received_caps = received_open.capabilities();
-            let (sent_add_path_caps, sent_multiple_labels_caps) = get_caps(send_caps);
-            let (received_add_path_caps, received_multiple_labels_caps) = get_caps(received_caps);
+            let sent_add_path_caps = get_add_path_caps(sent_open.capabilities());
+            let received_add_path_caps = get_add_path_caps(received_open.capabilities());
 
             // ADD-PATH is directional: per [RFC 7911 Section 4](https://datatracker.ietf.org/doc/html/rfc7911#section-4)
             // a speaker only puts Path Identifiers on the wire for an address
@@ -137,16 +117,19 @@ impl BmpParsingContext {
             let local_add_path = add_path_flags(&sent_add_path_caps);
             let remote_add_path = add_path_flags(&received_add_path_caps);
 
-            // Multi-Label carries a per-family count rather than a direction,
-            // so agreeing on the same value on both sides is the
-            // right test here.
-            let sent_multiple_labels_caps: HashSet<MultipleLabel> =
-                HashSet::from_iter(sent_multiple_labels_caps.into_iter().flatten());
-            let received_multiple_labels_caps: HashSet<MultipleLabel> =
-                HashSet::from_iter(received_multiple_labels_caps.into_iter().flatten());
-            let common_multiple_labels_caps: Vec<&MultipleLabel> = Vec::from_iter(
-                sent_multiple_labels_caps.intersection(&received_multiple_labels_caps),
-            );
+            // [RFC 8277 Section 2.1](https://datatracker.ietf.org/doc/html/rfc8277#section-2.1):
+            // multiple labels can be used for an address type only if both OPEN
+            // messages have it. The counts can differ: each is what its sender
+            // can process. They aren't enforced here, since the routes are only
+            // observed: a router exceeding the count is reported as is instead
+            // of losing the message.
+            let received_multiple_labels = received_open.multiple_labels();
+            let multiple_labels: HashMap<AddressType, u8> = sent_open
+                .multiple_labels()
+                .into_keys()
+                .filter(|address_type| received_multiple_labels.contains_key(address_type))
+                .map(|address_type| (address_type, u8::MAX))
+                .collect();
 
             // Add Key for the router announcing BMP to the collector
             let peer_key = PeerKey::from_peer_header(peer_up.peer_header());
@@ -189,16 +172,7 @@ impl BmpParsingContext {
                 };
                 bgp_ctx.add_path_mut().insert(*address_type, in_use);
             }
-            bgp_ctx.update_capabilities(
-                &BgpCapability::MultipleLabels(
-                    common_multiple_labels_caps
-                        .iter()
-                        .copied()
-                        .cloned()
-                        .collect(),
-                ),
-                adj_rib_out,
-            );
+            bgp_ctx.multiple_labels_mut().extend(&multiple_labels);
 
             // Add a key for the BGP Peer of the first router
             // In Loc-Rib the bgp open message is duplicated, no need to go
@@ -233,16 +207,7 @@ impl BmpParsingContext {
                     };
                     bgp_ctx.add_path_mut().insert(*address_type, in_use);
                 }
-                bgp_ctx.update_capabilities(
-                    &BgpCapability::MultipleLabels(
-                        common_multiple_labels_caps
-                            .iter()
-                            .copied()
-                            .cloned()
-                            .collect(),
-                    ),
-                    adj_rib_out,
-                );
+                *bgp_ctx.multiple_labels_mut() = multiple_labels;
             }
         }
 
@@ -752,11 +717,15 @@ mod tests {
 mod add_path_negotiation_tests {
     use super::*;
     use crate::PeerHeader;
-
-    use netgauze_bgp_pkt::capabilities::{AddPathAddressFamily, AddPathCapability};
+    use ipnet::Ipv4Net;
+    use netgauze_bgp_pkt::capabilities::{AddPathAddressFamily, AddPathCapability, MultipleLabel};
+    use netgauze_bgp_pkt::nlri::{Ipv4NlriMplsLabelsAddress, MplsLabel};
     use netgauze_bgp_pkt::open::{BgpOpenMessage, BgpOpenMessageParameter};
+    use netgauze_bgp_pkt::path_attribute::{MpReach, PathAttribute, PathAttributeValue};
+    use netgauze_bgp_pkt::update::BgpUpdateMessage;
     use netgauze_iana::address_family::AddressType;
     use std::net::{IpAddr, Ipv4Addr};
+    use std::str::FromStr;
 
     /// Same as [`negotiated_add_path`] but wrapped in a v4 message.
     fn negotiated_add_path_v4(
@@ -793,15 +762,29 @@ mod add_path_negotiation_tests {
         remote: (bool, bool),
         adj_rib_out: bool,
     ) -> (v3::PeerUpNotificationMessage, PeerKey) {
-        let mk = |asn: u32, id: Ipv4Addr, (send, receive): (bool, bool)| {
+        let add_path = |(send, receive): (bool, bool)| {
+            BgpCapability::AddPath(AddPathCapability::new(vec![AddPathAddressFamily::new(
+                AddressType::Ipv4Unicast,
+                send,
+                receive,
+            )]))
+        };
+        build_peer_up_with_caps(add_path(local), add_path(remote), adj_rib_out)
+    }
+
+    /// Builds a Peer Up where each OPEN advertises the given capability.
+    fn build_peer_up_with_caps(
+        local: BgpCapability,
+        remote: BgpCapability,
+        adj_rib_out: bool,
+    ) -> (v3::PeerUpNotificationMessage, PeerKey) {
+        let mk = |asn: u32, id: Ipv4Addr, capability: BgpCapability| {
             BgpOpenMessage::new(
                 asn as u16,
                 180,
                 id,
                 vec![BgpOpenMessageParameter::Capabilities(Box::new([
-                    BgpCapability::AddPath(AddPathCapability::new(vec![
-                        AddPathAddressFamily::new(AddressType::Ipv4Unicast, send, receive),
-                    ])),
+                    capability,
                 ]))],
             )
         };
@@ -875,5 +858,100 @@ mod add_path_negotiation_tests {
         assert!(negotiated_add_path((true, false), (false, true), true));
         // adj-rib-out: we cannot send -> not in use
         assert!(!negotiated_add_path((false, true), (false, true), true));
+    }
+
+    fn multiple_labels(labels: &[(AddressType, u8)]) -> BgpCapability {
+        BgpCapability::MultipleLabels(
+            labels
+                .iter()
+                .map(|(address_type, count)| MultipleLabel::new(*address_type, *count))
+                .collect(),
+        )
+    }
+
+    /// Multiple labels are used for the address types in both OPENs, even if
+    /// the counts are different.
+    #[test]
+    fn test_multiple_labels_negotiation() {
+        let local = multiple_labels(&[
+            (AddressType::Ipv4NlriMplsLabels, 3),
+            (AddressType::Ipv4MplsLabeledVpn, 3),
+            (AddressType::Ipv6NlriMplsLabels, 3),
+        ]);
+        let remote = multiple_labels(&[
+            (AddressType::Ipv4NlriMplsLabels, 16),
+            // MUST be ignored
+            (AddressType::Ipv4MplsLabeledVpn, 1),
+            (AddressType::Ipv6MplsLabeledVpn, 16),
+        ]);
+        let expected = HashMap::from([(AddressType::Ipv4NlriMplsLabels, u8::MAX)]);
+        for adj_rib_out in [false, true] {
+            let (peer_up, key) =
+                build_peer_up_with_caps(local.clone(), remote.clone(), adj_rib_out);
+            for msg in [
+                BmpMessage::V3(v3::BmpMessageValue::PeerUpNotification(peer_up.clone())),
+                BmpMessage::V4(v4::BmpMessageValue::PeerUpNotification(peer_up)),
+            ] {
+                let mut ctx = BmpParsingContext::default();
+                ctx.update(&msg);
+                assert_eq!(
+                    ctx.get_peer(&key).map(|c| c.multiple_labels()),
+                    Some(&expected)
+                );
+            }
+        }
+    }
+
+    /// Routes are reported with all their labels, including when there are more
+    /// than what the OPENs allow.
+    #[test]
+    fn test_route_monitoring_multiple_labels() -> Result<(), BmpMessageWritingError> {
+        let (peer_up, _) = build_peer_up_with_caps(
+            multiple_labels(&[(AddressType::Ipv4NlriMplsLabels, 2)]),
+            multiple_labels(&[(AddressType::Ipv4NlriMplsLabels, 3)]),
+            false,
+        );
+        let peer_header = peer_up.peer_header().clone();
+        let peer_up = BmpMessage::V3(v3::BmpMessageValue::PeerUpNotification(peer_up));
+        for count in 1..=4u8 {
+            // the last label has the bottom of the stack bit
+            let labels = (1..=count)
+                .map(|i| MplsLabel::new([0, i, u8::from(i == count)]))
+                .collect::<Vec<_>>();
+            let nlri = Ipv4NlriMplsLabelsAddress::from(
+                None,
+                labels,
+                Ipv4Net::from_str("10.0.0.0/8").unwrap(),
+            )
+            .unwrap();
+            let mp_reach = PathAttribute::from(
+                true,
+                false,
+                false,
+                false,
+                PathAttributeValue::MpReach(MpReach::Ipv4NlriMplsLabels {
+                    next_hop: IpAddr::V4(Ipv4Addr::new(10, 10, 10, 10)),
+                    next_hop_local: None,
+                    nlri: Box::new([nlri]),
+                }),
+            )
+            .unwrap();
+            let update = BgpMessage::Update(BgpUpdateMessage::new(vec![], vec![mp_reach], vec![]));
+            let route_monitoring = BmpMessage::V3(v3::BmpMessageValue::RouteMonitoring(
+                v3::RouteMonitoringMessage::build(peer_header.clone(), update).unwrap(),
+            ));
+
+            let mut codec = BmpCodec::default();
+            let mut buf = BytesMut::new();
+            codec.encode(peer_up.clone(), &mut buf)?;
+            codec.encode(route_monitoring.clone(), &mut buf)?;
+            assert_eq!(codec.decode(&mut buf), Ok(Some(peer_up.clone())));
+            assert_eq!(
+                codec.decode(&mut buf),
+                Ok(Some(route_monitoring)),
+                "{count} labels"
+            );
+        }
+        Ok(())
     }
 }
