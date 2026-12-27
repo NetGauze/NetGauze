@@ -24,6 +24,7 @@ use chrono::TimeZone;
 use ipnet::Ipv4Net;
 use netgauze_bgp_pkt::BgpMessage;
 use netgauze_bgp_pkt::capabilities::{AddPathAddressFamily, AddPathCapability, BgpCapability};
+use netgauze_bgp_pkt::iana::PathAttributeType;
 use netgauze_bgp_pkt::nlri::{Ipv4Unicast, Ipv4UnicastAddress};
 use netgauze_bgp_pkt::path_attribute::{
     As4PathSegment, AsPath, AsPathSegmentType, MultiExitDiscriminator, NextHop, Origin,
@@ -903,4 +904,130 @@ fn test_bmp_experimental() -> Result<(), BmpMessageWritingError> {
     test_write(&good_254, &good_254_wire)?;
 
     Ok(())
+}
+
+/// Build a BMP v4 Route Monitoring message carrying a single BGP UPDATE PDU
+/// TLV built from the given withdrawn, path attribute, and NLRI bytes.
+fn build_bmp_v4_route_monitoring_wire(withdrawn: &[u8], attrs: &[u8], nlri: &[u8]) -> Vec<u8> {
+    let bgp_len = 19 + 2 + withdrawn.len() + 2 + attrs.len() + nlri.len();
+    // 5-byte BMP header + 1-byte type + 42-byte peer header + 6-byte TLV
+    // header + BGP PDU
+    let bmp_len = 5 + 1 + 42 + 6 + bgp_len;
+    let mut wire = Vec::with_capacity(bmp_len);
+    // BMP v4 common header: version=4, length, type=0 (Route Monitoring)
+    wire.push(0x04);
+    wire.extend_from_slice(&(bmp_len as u32).to_be_bytes());
+    wire.push(0x00);
+    // Per-peer header (42 bytes): GlobalInstancePeer, post-policy, 192.0.2.52,
+    // AS 65536
+    wire.extend_from_slice(&[
+        0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x02, 0x34, 0x00, 0x01, 0x00, 0x00,
+        0xc0, 0x00, 0x02, 0x34, 0x64, 0x91, 0xa6, 0xa2, 0x00, 0x0d, 0x51, 0x52,
+    ]);
+    // BMP v4 Route Monitoring TLV header: type=4 (BgpUpdatePdu),
+    // length=bgp_len, index=0
+    wire.extend_from_slice(&4u16.to_be_bytes());
+    wire.extend_from_slice(&(bgp_len as u16).to_be_bytes());
+    wire.extend_from_slice(&0u16.to_be_bytes());
+    // BGP UPDATE header + body
+    wire.extend_from_slice(&[0xff; 16]);
+    wire.extend_from_slice(&(bgp_len as u16).to_be_bytes());
+    wire.push(0x02);
+    wire.extend_from_slice(&(withdrawn.len() as u16).to_be_bytes());
+    wire.extend_from_slice(withdrawn);
+    wire.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
+    wire.extend_from_slice(attrs);
+    wire.extend_from_slice(nlri);
+    wire
+}
+
+/// Regression test for https://github.com/NetGauze/NetGauze/issues/465:
+/// BMP v4 Route Monitoring rejects BGP UPDATEs announcing routes without
+/// AS_PATH while allowing End-of-RIB and withdrawal-only UPDATEs.
+#[test]
+fn test_bmp_v4_route_monitoring_mandatory_as_path() {
+    const ORIGIN: &[u8] = &[0x40, 0x01, 0x01, 0x00];
+    const NEXT_HOP: &[u8] = &[0x40, 0x03, 0x04, 0xc0, 0x00, 0x02, 0x34];
+    const IPV4_PREFIX: &[u8] = &[0x20, 0xc6, 0x33, 0x64, 0x13]; // 198.51.100.19/32
+    const MP_REACH_V6: &[u8] = &[
+        0x80, 0x0e, 0x1a, 0x00, 0x02, 0x01, 0x10, 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x20, 0x20, 0x01, 0x0d, 0xb8,
+    ];
+
+    // 6-byte BMP header + 42-byte peer header + 6-byte TLV header + 19-byte
+    // BGP header + 4-byte withdrawn and attribute length fields
+    const PATH_ATTRS_OFFSET: usize = 6 + 42 + 6 + 19 + 2 + 2;
+    let missing_as_path_err = BmpMessageParsingError::BmpV4MessageValueError(
+        BmpMessageValueParsingError::RouteMonitoringMessageError(
+            RouteMonitoringMessageParsingError::BgpMessage(
+                BgpMessageParsingError::BgpUpdateMessageParsingError(
+                    BgpUpdateMessageParsingError::MissingWellKnownAttribute {
+                        offset: PATH_ATTRS_OFFSET,
+                        attribute: PathAttributeType::AsPath,
+                    },
+                ),
+            ),
+        ),
+    );
+
+    let ipv4_missing_wire =
+        build_bmp_v4_route_monitoring_wire(&[], &[ORIGIN, NEXT_HOP].concat(), IPV4_PREFIX);
+    test_parse_error_with_one_input_bytes_reader::<
+        BmpMessage,
+        &mut BmpParsingContext,
+        BmpMessageParsingError,
+    >(
+        &ipv4_missing_wire,
+        &mut Default::default(),
+        &missing_as_path_err,
+    );
+
+    let mp_reach_missing_wire =
+        build_bmp_v4_route_monitoring_wire(&[], &[ORIGIN, MP_REACH_V6].concat(), &[]);
+    test_parse_error_with_one_input_bytes_reader::<
+        BmpMessage,
+        &mut BmpParsingContext,
+        BmpMessageParsingError,
+    >(
+        &mp_reach_missing_wire,
+        &mut Default::default(),
+        &missing_as_path_err,
+    );
+
+    // Withdrawal-only UPDATE without AS_PATH succeeds
+    let peer_header = PeerHeader::new(
+        BmpPeerType::GlobalInstancePeer {
+            ipv6: false,
+            post_policy: true,
+            asn2: false,
+            adj_rib_out: false,
+        },
+        None,
+        Some(IpAddr::V4(Ipv4Addr::from_str("192.0.2.52").unwrap())),
+        65536,
+        Ipv4Addr::new(192, 0, 2, 52),
+        Some(Utc.timestamp_opt(1687266978, 872786000).unwrap()),
+    );
+    let withdrawn_prefix = Ipv4UnicastAddress::new_no_path_id(
+        Ipv4Unicast::from_net(Ipv4Net::from_str("198.51.100.19/32").unwrap()).unwrap(),
+    );
+    let withdraw_wire = build_bmp_v4_route_monitoring_wire(IPV4_PREFIX, &[], &[]);
+    let expected_withdraw = BmpMessage::V4(BmpMessageValue::RouteMonitoring(
+        RouteMonitoringMessage::build(
+            peer_header,
+            BgpMessage::Update(BgpUpdateMessage::new(
+                vec![withdrawn_prefix],
+                vec![],
+                vec![],
+            )),
+            vec![],
+        )
+        .unwrap(),
+    ));
+    test_parsed_completely_with_one_input_bytes_reader(
+        &withdraw_wire,
+        &mut Default::default(),
+        &expected_withdraw,
+    );
 }

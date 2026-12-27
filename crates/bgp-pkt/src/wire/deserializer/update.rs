@@ -33,7 +33,7 @@ use netgauze_parse_utils::reader::SliceReader;
 use netgauze_parse_utils::traits::{ParseFrom, ParseFromWithOneInput};
 use serde::{Deserialize, Serialize};
 
-/// BGP Open Message Parsing errors
+/// BGP Update Message Parsing errors
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum BgpUpdateMessageParsingError {
     #[error("{0}")]
@@ -47,6 +47,12 @@ pub enum BgpUpdateMessageParsingError {
 
     #[error("{network} is not a valid IPv4 unicast network in NLRI at byte offset {offset}")]
     InvalidIpv4UnicastNetwork { offset: usize, network: Ipv4Net },
+
+    #[error("missing mandatory well-known attribute {attribute} at byte offset {offset}")]
+    MissingWellKnownAttribute {
+        offset: usize,
+        attribute: PathAttributeType,
+    },
 }
 
 /// Counts entries in a withdrawn-routes/NLRI buffer without materializing
@@ -209,25 +215,33 @@ impl<'a> ParseFromWithOneInput<'a, &mut BgpParsingContext> for BgpUpdateMessage 
         let withdrawn_routes = parse_nlri(&mut withdrawn_buf, add_path, false, ctx)?;
         let len = cur.read_u16_be()?;
         let mut path_attributes_buf = cur.take_slice(len as usize)?;
+        let path_attributes_offset = path_attributes_buf.offset();
         let mut path_attributes = Vec::with_capacity(count_path_attributes(path_attributes_buf));
+        let mut has_as_path = false;
+        let mut has_mp_reach = false;
         while !path_attributes_buf.is_empty() {
             let mut next_buf = path_attributes_buf;
             match PathAttribute::parse(&mut next_buf, &mut *ctx) {
                 Ok(element) => {
-                    if let PathAttributeValue::MpReach(mp_reach) = element.value()
-                        && let Err(err) = check_label_stack_limit(
-                            path_attributes_buf.offset(),
-                            mp_reach,
-                            &ctx.multiple_labels,
-                        )
-                    {
-                        let err = PathAttributeParsingError::from(err);
-                        if ctx.fail_on_malformed_path_attr {
-                            return Err(err.into());
+                    match element.value() {
+                        PathAttributeValue::AsPath(_) => has_as_path = true,
+                        PathAttributeValue::MpReach(mp_reach) => {
+                            has_mp_reach = true;
+                            if let Err(err) = check_label_stack_limit(
+                                path_attributes_buf.offset(),
+                                mp_reach,
+                                &ctx.multiple_labels,
+                            ) {
+                                let err = PathAttributeParsingError::from(err);
+                                if ctx.fail_on_malformed_path_attr {
+                                    return Err(err.into());
+                                }
+                                // The attribute is kept for its prefixes,
+                                // they're needed to treat them as withdrawn.
+                                ctx.parsing_errors.path_attr_errors.push(err);
+                            }
                         }
-                        // The attribute is kept for its prefixes, they're
-                        // needed to treat them as withdrawn.
-                        ctx.parsing_errors.path_attr_errors.push(err);
+                        _ => {}
                     }
                     path_attributes.push(element);
                     path_attributes_buf = next_buf;
@@ -255,6 +269,18 @@ impl<'a> ParseFromWithOneInput<'a, &mut BgpParsingContext> for BgpUpdateMessage 
             }
         }
         let nlri_vec = parse_nlri(cur, add_path, true, ctx)?;
+        // RFC 4271 Section 4.3 & Section 5.1.2, RFC 4760 Section 3:
+        // AS_PATH is a well-known mandatory attribute for every UPDATE message
+        // that advertises reachable routes (via NLRI or MP_REACH_NLRI). Empty
+        // UPDATEs (End-of-RIB) and withdrawal-only UPDATEs do not require
+        // AS_PATH.
+        if ctx.fail_on_malformed_path_attr && (!nlri_vec.is_empty() || has_mp_reach) && !has_as_path
+        {
+            return Err(BgpUpdateMessageParsingError::MissingWellKnownAttribute {
+                offset: path_attributes_offset,
+                attribute: PathAttributeType::AsPath,
+            });
+        }
         Ok(BgpUpdateMessage::new(
             withdrawn_routes,
             path_attributes.into_boxed_slice(),
@@ -427,6 +453,13 @@ impl From<BgpUpdateMessageParsingError> for UpdateMessageError {
                 // triggered, then report Unspecific error
                 UpdateMessageError::Unspecific {
                     value: vec![].into(),
+                }
+            }
+            BgpUpdateMessageParsingError::MissingWellKnownAttribute { attribute, .. } => {
+                // RFC 4271 Section 6.3: The Data field MUST contain the
+                // Attribute Type Code of the missing, well-known attribute.
+                UpdateMessageError::MissingWellKnownAttribute {
+                    value: Box::new([attribute as u8]),
                 }
             }
         }

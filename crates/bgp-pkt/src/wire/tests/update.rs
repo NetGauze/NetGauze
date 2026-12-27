@@ -13,13 +13,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::iana::{BgpLsProtocolId, PathAttributeType};
 use crate::nlri::{
     BgpLsLocalNodeDescriptors, BgpLsNlri, BgpLsNlriNode, BgpLsNlriValue, BgpLsNodeDescriptorSubTlv,
-    BgpLsNodeDescriptors, Ipv4Unicast, Ipv4UnicastAddress,
+    BgpLsNodeDescriptors, Ipv4Unicast, Ipv4UnicastAddress, Ipv6Unicast, Ipv6UnicastAddress,
 };
+use crate::notification::UpdateMessageError;
 use crate::path_attribute::{
     As4PathSegment, AsPath, AsPathSegmentType, BgpLsAttribute, BgpLsAttributeValue,
-    LocalPreference, MpReach, NextHop, Origin, PathAttribute, PathAttributeValue,
+    LocalPreference, MpReach, MpUnreach, NextHop, Origin, PathAttribute, PathAttributeValue,
 };
 use crate::wire::deserializer::nlri::{Ipv4UnicastAddressParsingError, Ipv4UnicastParsingError};
 use crate::wire::deserializer::path_attribute::PathAttributeParsingError;
@@ -28,9 +30,7 @@ use crate::wire::deserializer::{BgpMessageParsingError, BgpParsingContext};
 use crate::wire::serializer::BgpMessageWritingError;
 use crate::wire::serializer::nlri::Ipv4UnicastAddressWritingError;
 use crate::{BgpMessage, BgpUpdateMessage};
-use ipnet::Ipv4Net;
-
-use crate::iana::BgpLsProtocolId;
+use ipnet::{Ipv4Net, Ipv6Net};
 use netgauze_parse_utils::common::Ipv4PrefixParsingError;
 use netgauze_parse_utils::error::ParseError;
 use netgauze_parse_utils::reader::SliceReader;
@@ -40,7 +40,7 @@ use netgauze_parse_utils::test_helpers::{
 };
 use netgauze_parse_utils::traits::ParseFromWithOneInput;
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 #[test]
@@ -637,4 +637,331 @@ fn test_path_attribute_longer_than_update() {
             "{name}"
         );
     }
+}
+
+/// Helper to build a BGP UPDATE wire message from withdrawn, path attribute,
+/// and NLRI bytes.
+fn build_bgp_update_wire(withdrawn: &[u8], attrs: &[u8], nlri: &[u8]) -> Vec<u8> {
+    let total_len = 19 + 2 + withdrawn.len() + 2 + attrs.len() + nlri.len();
+    let mut wire = Vec::with_capacity(total_len);
+    wire.extend_from_slice(&[0xff; 16]);
+    wire.extend_from_slice(&(total_len as u16).to_be_bytes());
+    wire.push(0x02); // UPDATE
+    wire.extend_from_slice(&(withdrawn.len() as u16).to_be_bytes());
+    wire.extend_from_slice(withdrawn);
+    wire.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
+    wire.extend_from_slice(attrs);
+    wire.extend_from_slice(nlri);
+    wire
+}
+
+/// RFC 4271 Section 4.3 & Section 5.1.2, RFC 4760 Section 3:
+/// AS_PATH is mandatory whenever an UPDATE advertises reachable routes
+/// (either via the IPv4 NLRI field or via MP_REACH_NLRI).
+#[test]
+fn test_update_missing_as_path_rejected_in_strict_mode() {
+    const ORIGIN: &[u8] = &[0x40, 0x01, 0x01, 0x00];
+    const NEXT_HOP: &[u8] = &[0x40, 0x03, 0x04, 0x0a, 0x00, 0x00, 0x01];
+    // Optional transitive AS4_PATH (type 17) is not a substitute for AS_PATH
+    const AS4_PATH: &[u8] = &[0xc0, 0x11, 0x06, 0x02, 0x01, 0x00, 0x01, 0x00, 0x00];
+    // MP_REACH_NLRI for IPv6 unicast 2001:db8::/32
+    const MP_REACH_V6: &[u8] = &[
+        0x80, 0x0e, 0x1a, 0x00, 0x02, 0x01, 0x10, 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x20, 0x20, 0x01, 0x0d, 0xb8,
+    ];
+    const IPV4_PREFIX: &[u8] = &[0x18, 0x0a, 0x00, 0x01]; // 10.0.1.0/24
+
+    let cases: [(&str, Vec<u8>, usize); 5] = [
+        (
+            "IPv4 NLRI with ORIGIN and NEXT_HOP, no AS_PATH",
+            build_bgp_update_wire(&[], &[ORIGIN, NEXT_HOP].concat(), IPV4_PREFIX),
+            23,
+        ),
+        (
+            "IPv4 NLRI with empty path attributes",
+            build_bgp_update_wire(&[], &[], IPV4_PREFIX),
+            23,
+        ),
+        (
+            "withdrawn routes and IPv4 NLRI, no AS_PATH",
+            build_bgp_update_wire(IPV4_PREFIX, &[ORIGIN, NEXT_HOP].concat(), IPV4_PREFIX),
+            27,
+        ),
+        (
+            "IPv4 NLRI with AS4_PATH only, no AS_PATH",
+            build_bgp_update_wire(&[], &[ORIGIN, NEXT_HOP, AS4_PATH].concat(), IPV4_PREFIX),
+            23,
+        ),
+        (
+            "MP_REACH_NLRI with ORIGIN, no AS_PATH",
+            build_bgp_update_wire(&[], &[ORIGIN, MP_REACH_V6].concat(), &[]),
+            23,
+        ),
+    ];
+
+    for (name, wire, expected_offset) in cases {
+        let expected_err = BgpMessageParsingError::BgpUpdateMessageParsingError(
+            BgpUpdateMessageParsingError::MissingWellKnownAttribute {
+                offset: expected_offset,
+                attribute: PathAttributeType::AsPath,
+            },
+        );
+        test_parse_error_with_one_input_bytes_reader::<
+            BgpMessage,
+            &mut BgpParsingContext,
+            BgpMessageParsingError,
+        >(&wire, &mut BgpParsingContext::default(), &expected_err);
+
+        // In tolerant mode (used by bgp-speaker for RFC 7606), parsing still
+        // succeeds so the caller can apply treat-as-withdraw.
+        let mut tolerant_ctx = BgpParsingContext::new(
+            true,
+            HashMap::new(),
+            HashMap::new(),
+            false,
+            false,
+            false,
+            false,
+        );
+        let parsed = BgpMessage::parse(&mut SliceReader::new(&wire), &mut tolerant_ctx);
+        assert!(parsed.is_ok(), "{name} should decode in tolerant mode");
+    }
+
+    // RFC 4271 Section 6.3: Notification Data carries the missing attribute
+    // type code.
+    let notif: UpdateMessageError = BgpUpdateMessageParsingError::MissingWellKnownAttribute {
+        offset: 23,
+        attribute: PathAttributeType::AsPath,
+    }
+    .into();
+    assert_eq!(
+        notif,
+        UpdateMessageError::MissingWellKnownAttribute {
+            value: Box::new([PathAttributeType::AsPath as u8]),
+        }
+    );
+}
+
+/// Empty UPDATEs (End-of-RIB), withdrawal-only UPDATEs (IPv4 or MP_UNREACH),
+/// and valid UPDATEs carrying AS_PATH (including empty iBGP AS_PATH) must
+/// succeed in strict mode.
+#[test]
+fn test_update_as_path_exempt_and_valid_cases() {
+    const ORIGIN: &[u8] = &[0x40, 0x01, 0x01, 0x00];
+    const EMPTY_AS_PATH: &[u8] = &[0x40, 0x02, 0x00];
+    const AS_PATH: &[u8] = &[0x40, 0x02, 0x06, 0x02, 0x01, 0x00, 0x00, 0xfd, 0xe8];
+    const NEXT_HOP: &[u8] = &[0x40, 0x03, 0x04, 0x0a, 0x00, 0x00, 0x01];
+    const IPV4_PREFIX: &[u8] = &[0x18, 0x0a, 0x00, 0x01];
+    // MP_UNREACH_NLRI withdrawing IPv6 unicast 2001:db8::/32
+    const MP_UNREACH_WITHDRAW: &[u8] = &[
+        0x80, 0x0f, 0x08, 0x00, 0x02, 0x01, 0x20, 0x20, 0x01, 0x0d, 0xb8,
+    ];
+    // MP_UNREACH_NLRI End-of-RIB for IPv6 unicast (empty withdrawn routes)
+    const MP_UNREACH_EOR: &[u8] = &[0x80, 0x0f, 0x03, 0x00, 0x02, 0x01];
+    // MP_REACH_NLRI advertising IPv6 unicast 2001:db8::/32
+    const MP_REACH_V6: &[u8] = &[
+        0x80, 0x0e, 0x1a, 0x00, 0x02, 0x01, 0x10, 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x20, 0x20, 0x01, 0x0d, 0xb8,
+    ];
+
+    let ipv4_prefix = Ipv4UnicastAddress::new_no_path_id(
+        Ipv4Unicast::from_net(Ipv4Net::from_str("10.0.1.0/24").unwrap()).unwrap(),
+    );
+    let ipv6_prefix = Ipv6UnicastAddress::new(
+        None,
+        Ipv6Unicast::from_net(Ipv6Net::from_str("2001:db8::/32").unwrap()).unwrap(),
+    );
+
+    // 1. Empty UPDATE (IPv4 End-of-RIB) without AS_PATH
+    let empty_wire = build_bgp_update_wire(&[], &[], &[]);
+    let empty_expected = BgpMessage::Update(BgpUpdateMessage::new(vec![], vec![], vec![]));
+    test_parsed_completely_with_one_input_bytes_reader(
+        &empty_wire,
+        &mut BgpParsingContext::default(),
+        &empty_expected,
+    );
+
+    // 2. IPv4 withdrawal-only UPDATE without AS_PATH
+    let withdraw_wire = build_bgp_update_wire(IPV4_PREFIX, &[], &[]);
+    let withdraw_expected =
+        BgpMessage::Update(BgpUpdateMessage::new(vec![ipv4_prefix], vec![], vec![]));
+    test_parsed_completely_with_one_input_bytes_reader(
+        &withdraw_wire,
+        &mut BgpParsingContext::default(),
+        &withdraw_expected,
+    );
+
+    // 3. MP_UNREACH_NLRI withdrawal-only UPDATE without AS_PATH
+    let mp_unreach_wire = build_bgp_update_wire(&[], MP_UNREACH_WITHDRAW, &[]);
+    let mp_unreach_expected = BgpMessage::Update(BgpUpdateMessage::new(
+        vec![],
+        vec![
+            PathAttribute::from(
+                true,
+                false,
+                false,
+                false,
+                PathAttributeValue::MpUnreach(MpUnreach::Ipv6Unicast {
+                    nlri: Box::new([ipv6_prefix]),
+                }),
+            )
+            .unwrap(),
+        ],
+        vec![],
+    ));
+    test_parsed_completely_with_one_input_bytes_reader(
+        &mp_unreach_wire,
+        &mut BgpParsingContext::default(),
+        &mp_unreach_expected,
+    );
+
+    // 4. MP_UNREACH_NLRI End-of-RIB without AS_PATH
+    let mp_eor_wire = build_bgp_update_wire(&[], MP_UNREACH_EOR, &[]);
+    let mp_eor_expected = BgpMessage::Update(BgpUpdateMessage::new(
+        vec![],
+        vec![
+            PathAttribute::from(
+                true,
+                false,
+                false,
+                false,
+                PathAttributeValue::MpUnreach(MpUnreach::Ipv6Unicast { nlri: Box::new([]) }),
+            )
+            .unwrap(),
+        ],
+        vec![],
+    ));
+    test_parsed_completely_with_one_input_bytes_reader(
+        &mp_eor_wire,
+        &mut BgpParsingContext::default(),
+        &mp_eor_expected,
+    );
+
+    // 5. IPv4 UPDATE with empty AS_PATH (iBGP)
+    let ibgp_wire = build_bgp_update_wire(
+        &[],
+        &[ORIGIN, EMPTY_AS_PATH, NEXT_HOP].concat(),
+        IPV4_PREFIX,
+    );
+    let ibgp_expected = BgpMessage::Update(BgpUpdateMessage::new(
+        vec![],
+        vec![
+            PathAttribute::from(
+                false,
+                true,
+                false,
+                false,
+                PathAttributeValue::Origin(Origin::IGP),
+            )
+            .unwrap(),
+            PathAttribute::from(
+                false,
+                true,
+                false,
+                false,
+                PathAttributeValue::AsPath(AsPath::as4_path_segments([])),
+            )
+            .unwrap(),
+            PathAttribute::from(
+                false,
+                true,
+                false,
+                false,
+                PathAttributeValue::NextHop(NextHop::new(Ipv4Addr::new(10, 0, 0, 1))),
+            )
+            .unwrap(),
+        ],
+        vec![ipv4_prefix],
+    ));
+    test_parsed_completely_with_one_input_bytes_reader(
+        &ibgp_wire,
+        &mut BgpParsingContext::default(),
+        &ibgp_expected,
+    );
+
+    // 6. IPv4 UPDATE with non-empty AS_PATH
+    let ebgp_wire = build_bgp_update_wire(&[], &[ORIGIN, AS_PATH, NEXT_HOP].concat(), IPV4_PREFIX);
+    let ebgp_expected = BgpMessage::Update(BgpUpdateMessage::new(
+        vec![],
+        vec![
+            PathAttribute::from(
+                false,
+                true,
+                false,
+                false,
+                PathAttributeValue::Origin(Origin::IGP),
+            )
+            .unwrap(),
+            PathAttribute::from(
+                false,
+                true,
+                false,
+                false,
+                PathAttributeValue::AsPath(AsPath::as4_path_segments([As4PathSegment::new(
+                    AsPathSegmentType::AsSequence,
+                    [65000],
+                )])),
+            )
+            .unwrap(),
+            PathAttribute::from(
+                false,
+                true,
+                false,
+                false,
+                PathAttributeValue::NextHop(NextHop::new(Ipv4Addr::new(10, 0, 0, 1))),
+            )
+            .unwrap(),
+        ],
+        vec![ipv4_prefix],
+    ));
+    test_parsed_completely_with_one_input_bytes_reader(
+        &ebgp_wire,
+        &mut BgpParsingContext::default(),
+        &ebgp_expected,
+    );
+
+    // 7. MP_REACH_NLRI UPDATE with AS_PATH
+    let mp_reach_wire = build_bgp_update_wire(&[], &[ORIGIN, AS_PATH, MP_REACH_V6].concat(), &[]);
+    let mp_reach_expected = BgpMessage::Update(BgpUpdateMessage::new(
+        vec![],
+        vec![
+            PathAttribute::from(
+                false,
+                true,
+                false,
+                false,
+                PathAttributeValue::Origin(Origin::IGP),
+            )
+            .unwrap(),
+            PathAttribute::from(
+                false,
+                true,
+                false,
+                false,
+                PathAttributeValue::AsPath(AsPath::as4_path_segments([As4PathSegment::new(
+                    AsPathSegmentType::AsSequence,
+                    [65000],
+                )])),
+            )
+            .unwrap(),
+            PathAttribute::from(
+                true,
+                false,
+                false,
+                false,
+                PathAttributeValue::MpReach(MpReach::Ipv6Unicast {
+                    next_hop_global: Ipv6Addr::from_str("2001:db8::1").unwrap(),
+                    next_hop_local: None,
+                    nlri: Box::new([ipv6_prefix]),
+                }),
+            )
+            .unwrap(),
+        ],
+        vec![],
+    ));
+    test_parsed_completely_with_one_input_bytes_reader(
+        &mp_reach_wire,
+        &mut BgpParsingContext::default(),
+        &mp_reach_expected,
+    );
 }

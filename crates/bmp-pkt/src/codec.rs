@@ -687,7 +687,7 @@ mod add_path_negotiation_tests {
         Ipv4NlriMplsLabelsAddress, Ipv4Unicast, Ipv4UnicastAddress, MplsLabel,
     };
     use netgauze_bgp_pkt::open::{BgpOpenMessage, BgpOpenMessageParameter};
-    use netgauze_bgp_pkt::path_attribute::{MpReach, PathAttribute, PathAttributeValue};
+    use netgauze_bgp_pkt::path_attribute::{AsPath, MpReach, PathAttribute, PathAttributeValue};
     use netgauze_bgp_pkt::update::BgpUpdateMessage;
     use netgauze_iana::address_family::AddressType;
     use std::net::{IpAddr, Ipv4Addr};
@@ -912,6 +912,14 @@ mod add_path_negotiation_tests {
                 Ipv4Net::from_str("10.0.0.0/8").unwrap(),
             )
             .unwrap();
+            let as_path = PathAttribute::from(
+                false,
+                true,
+                false,
+                false,
+                PathAttributeValue::AsPath(AsPath::as4_path_segments([])),
+            )
+            .unwrap();
             let mp_reach = PathAttribute::from(
                 true,
                 false,
@@ -924,7 +932,11 @@ mod add_path_negotiation_tests {
                 }),
             )
             .unwrap();
-            let update = BgpMessage::Update(BgpUpdateMessage::new(vec![], vec![mp_reach], vec![]));
+            let update = BgpMessage::Update(BgpUpdateMessage::new(
+                vec![],
+                vec![as_path, mp_reach],
+                vec![],
+            ));
             let route_monitoring = BmpMessage::V3(v3::BmpMessageValue::RouteMonitoring(
                 v3::RouteMonitoringMessage::build(peer_header.clone(), update).unwrap(),
             ));
