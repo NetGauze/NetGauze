@@ -15,13 +15,13 @@
 
 use crate::iana::*;
 use crate::v3::*;
-use crate::wire::deserializer::BmpParsingContext;
 use crate::wire::deserializer::v3::*;
+use crate::wire::deserializer::{BmpMessageParsingError, BmpParsingContext};
 use crate::wire::serializer::BmpMessageWritingError;
 use crate::wire::serializer::v3::*;
 use crate::{BmpMessage, BmpPeerType, CounterU32, GaugeU64, PeerHeader};
 use chrono::{TimeZone, Utc};
-use ipnet::Ipv4Net;
+use ipnet::{Ipv4Net, Ipv6Net};
 use netgauze_bgp_pkt::BgpMessage;
 use netgauze_bgp_pkt::capabilities::{
     BgpCapability, ExtendedNextHopEncoding, ExtendedNextHopEncodingCapability,
@@ -30,18 +30,20 @@ use netgauze_bgp_pkt::capabilities::{
 use netgauze_bgp_pkt::community::{
     Community, ExtendedCommunity, TransitiveTwoOctetExtendedCommunity,
 };
-use netgauze_bgp_pkt::iana::BgpMessageType;
+use netgauze_bgp_pkt::iana::{BgpMessageType, PathAttributeType};
 use netgauze_bgp_pkt::nlri::{
-    Ipv4NlriMplsLabelsAddress, Ipv4Unicast, Ipv4UnicastAddress, MplsLabel, RouteDistinguisher,
+    Ipv4NlriMplsLabelsAddress, Ipv4Unicast, Ipv4UnicastAddress, Ipv6Unicast, Ipv6UnicastAddress,
+    MplsLabel, RouteDistinguisher,
 };
 use netgauze_bgp_pkt::notification::{BgpNotificationMessage, CeaseError};
 use netgauze_bgp_pkt::open::{BgpOpenMessage, BgpOpenMessageParameter};
 use netgauze_bgp_pkt::path_attribute::{
     As4PathSegment, AsPath, AsPathSegmentType, Communities, ExtendedCommunities, LocalPreference,
-    MpReach, MultiExitDiscriminator, NextHop, Origin, PathAttribute, PathAttributeValue,
+    MpReach, MpUnreach, MultiExitDiscriminator, NextHop, Origin, PathAttribute, PathAttributeValue,
 };
 use netgauze_bgp_pkt::update::BgpUpdateMessage;
 use netgauze_bgp_pkt::wire::deserializer::nlri::RouteDistinguisherParsingError;
+use netgauze_bgp_pkt::wire::deserializer::update::BgpUpdateMessageParsingError;
 use netgauze_bgp_pkt::wire::deserializer::{BgpMessageParsingError, BgpParsingContext};
 use netgauze_iana::address_family::{AddressFamily, AddressType};
 use netgauze_parse_utils::error::ParseError;
@@ -1774,4 +1776,222 @@ fn test_bmp_experimental() -> Result<(), BmpMessageWritingError> {
     test_write(&good_254, &good_254_wire)?;
 
     Ok(())
+}
+
+/// Build a BMP v3 Route Monitoring message wrapping a BGP UPDATE constructed
+/// from the given withdrawn, path attribute, and NLRI bytes.
+fn build_bmp_v3_route_monitoring_wire(withdrawn: &[u8], attrs: &[u8], nlri: &[u8]) -> Vec<u8> {
+    let bgp_len = 19 + 2 + withdrawn.len() + 2 + attrs.len() + nlri.len();
+    // 5-byte BMP header + 1-byte type + 42-byte per-peer header + BGP PDU
+    let bmp_len = 5 + 1 + 42 + bgp_len;
+    let mut wire = Vec::with_capacity(bmp_len);
+    // BMP v3 common header: version=3, length, type=0 (Route Monitoring)
+    wire.push(0x03);
+    wire.extend_from_slice(&(bmp_len as u32).to_be_bytes());
+    wire.push(0x00);
+    // Per-peer header (42 bytes): GlobalInstancePeer, IPv4, 172.16.0.20, AS 200
+    wire.extend_from_slice(&[
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xac, 0x10, 0x00, 0x14, 0x00, 0x00, 0x00, 0xc8,
+        0xac, 0x10, 0x00, 0x14, 0x63, 0x38, 0xa3, 0xe5, 0x00, 0x0b, 0x62, 0x6c,
+    ]);
+    // BGP UPDATE header + body
+    wire.extend_from_slice(&[0xff; 16]);
+    wire.extend_from_slice(&(bgp_len as u16).to_be_bytes());
+    wire.push(0x02);
+    wire.extend_from_slice(&(withdrawn.len() as u16).to_be_bytes());
+    wire.extend_from_slice(withdrawn);
+    wire.extend_from_slice(&(attrs.len() as u16).to_be_bytes());
+    wire.extend_from_slice(attrs);
+    wire.extend_from_slice(nlri);
+    wire
+}
+
+/// Regression test for https://github.com/NetGauze/NetGauze/issues/465:
+/// BMP v3 Route Monitoring messages carrying BGP UPDATEs with announced routes
+/// (IPv4 NLRI or MP_REACH_NLRI) must fail if the mandatory AS_PATH attribute
+/// is missing, while End-of-RIB, withdrawal-only, and valid UPDATEs succeed.
+#[test]
+fn test_bmp_v3_route_monitoring_mandatory_as_path() {
+    const ORIGIN: &[u8] = &[0x40, 0x01, 0x01, 0x00];
+    const AS_PATH: &[u8] = &[0x40, 0x02, 0x06, 0x02, 0x01, 0x00, 0x00, 0x00, 0xc8];
+    const NEXT_HOP: &[u8] = &[0x40, 0x03, 0x04, 0xac, 0x10, 0x00, 0x14];
+    const IPV4_PREFIX: &[u8] = &[0x18, 0xac, 0x10, 0x01]; // 172.16.1.0/24
+    const MP_REACH_V6: &[u8] = &[
+        0x80, 0x0e, 0x1a, 0x00, 0x02, 0x01, 0x10, 0x20, 0x01, 0x0d, 0xb8, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x20, 0x20, 0x01, 0x0d, 0xb8,
+    ];
+    const MP_UNREACH_WITHDRAW: &[u8] = &[
+        0x80, 0x0f, 0x08, 0x00, 0x02, 0x01, 0x20, 0x20, 0x01, 0x0d, 0xb8,
+    ];
+    const MP_UNREACH_EOR: &[u8] = &[0x80, 0x0f, 0x03, 0x00, 0x02, 0x01];
+
+    // 6-byte BMP header + 42-byte peer header + 19-byte BGP header + 4-byte
+    // withdrawn and attribute length fields
+    const PATH_ATTRS_OFFSET: usize = 6 + 42 + 19 + 2 + 2;
+    let missing_as_path_err = BmpMessageParsingError::BmpV3MessageValueError(
+        BmpMessageValueParsingError::RouteMonitoringMessageError(
+            RouteMonitoringMessageParsingError::BgpMessageError(
+                BgpMessageParsingError::BgpUpdateMessageParsingError(
+                    BgpUpdateMessageParsingError::MissingWellKnownAttribute {
+                        offset: PATH_ATTRS_OFFSET,
+                        attribute: PathAttributeType::AsPath,
+                    },
+                ),
+            ),
+        ),
+    );
+
+    // IPv4 NLRI missing AS_PATH -> error
+    let ipv4_missing_wire =
+        build_bmp_v3_route_monitoring_wire(&[], &[ORIGIN, NEXT_HOP].concat(), IPV4_PREFIX);
+    test_parse_error_with_one_input_bytes_reader::<
+        BmpMessage,
+        &mut BmpParsingContext,
+        BmpMessageParsingError,
+    >(
+        &ipv4_missing_wire,
+        &mut Default::default(),
+        &missing_as_path_err,
+    );
+
+    // MP_REACH_NLRI missing AS_PATH -> error
+    let mp_reach_missing_wire =
+        build_bmp_v3_route_monitoring_wire(&[], &[ORIGIN, MP_REACH_V6].concat(), &[]);
+    test_parse_error_with_one_input_bytes_reader::<
+        BmpMessage,
+        &mut BmpParsingContext,
+        BmpMessageParsingError,
+    >(
+        &mp_reach_missing_wire,
+        &mut Default::default(),
+        &missing_as_path_err,
+    );
+
+    let peer_header = PeerHeader::new(
+        BmpPeerType::GlobalInstancePeer {
+            ipv6: false,
+            post_policy: false,
+            asn2: false,
+            adj_rib_out: false,
+        },
+        None,
+        Some(IpAddr::V4(Ipv4Addr::new(172, 16, 0, 20))),
+        200,
+        Ipv4Addr::new(172, 16, 0, 20),
+        Some(Utc.timestamp_opt(1664656357, 746092000).unwrap()),
+    );
+    let wrap = |update| {
+        BmpMessage::V3(BmpMessageValue::RouteMonitoring(
+            RouteMonitoringMessage::build(peer_header.clone(), BgpMessage::Update(update)).unwrap(),
+        ))
+    };
+
+    // Empty UPDATE (End-of-RIB) without AS_PATH -> succeeds
+    let eor_wire = build_bmp_v3_route_monitoring_wire(&[], &[], &[]);
+    test_parsed_completely_with_one_input_bytes_reader(
+        &eor_wire,
+        &mut Default::default(),
+        &wrap(BgpUpdateMessage::new(vec![], vec![], vec![])),
+    );
+
+    // IPv4 withdrawal-only UPDATE without AS_PATH -> succeeds
+    let ipv4_prefix = Ipv4UnicastAddress::new_no_path_id(
+        Ipv4Unicast::from_net(Ipv4Net::from_str("172.16.1.0/24").unwrap()).unwrap(),
+    );
+    let withdraw_wire = build_bmp_v3_route_monitoring_wire(IPV4_PREFIX, &[], &[]);
+    test_parsed_completely_with_one_input_bytes_reader(
+        &withdraw_wire,
+        &mut Default::default(),
+        &wrap(BgpUpdateMessage::new(vec![ipv4_prefix], vec![], vec![])),
+    );
+
+    // MP_UNREACH_NLRI withdrawal-only UPDATE without AS_PATH -> succeeds
+    let ipv6_prefix = Ipv6UnicastAddress::new(
+        None,
+        Ipv6Unicast::from_net(Ipv6Net::from_str("2001:db8::/32").unwrap()).unwrap(),
+    );
+    let mp_unreach_wire = build_bmp_v3_route_monitoring_wire(&[], MP_UNREACH_WITHDRAW, &[]);
+    test_parsed_completely_with_one_input_bytes_reader(
+        &mp_unreach_wire,
+        &mut Default::default(),
+        &wrap(BgpUpdateMessage::new(
+            vec![],
+            vec![
+                PathAttribute::from(
+                    true,
+                    false,
+                    false,
+                    false,
+                    PathAttributeValue::MpUnreach(MpUnreach::Ipv6Unicast {
+                        nlri: Box::new([ipv6_prefix]),
+                    }),
+                )
+                .unwrap(),
+            ],
+            vec![],
+        )),
+    );
+
+    // MP_UNREACH_NLRI End-of-RIB without AS_PATH -> succeeds
+    let mp_eor_wire = build_bmp_v3_route_monitoring_wire(&[], MP_UNREACH_EOR, &[]);
+    test_parsed_completely_with_one_input_bytes_reader(
+        &mp_eor_wire,
+        &mut Default::default(),
+        &wrap(BgpUpdateMessage::new(
+            vec![],
+            vec![
+                PathAttribute::from(
+                    true,
+                    false,
+                    false,
+                    false,
+                    PathAttributeValue::MpUnreach(MpUnreach::Ipv6Unicast { nlri: Box::new([]) }),
+                )
+                .unwrap(),
+            ],
+            vec![],
+        )),
+    );
+
+    // Valid UPDATE with AS_PATH -> succeeds
+    let valid_wire =
+        build_bmp_v3_route_monitoring_wire(&[], &[ORIGIN, AS_PATH, NEXT_HOP].concat(), IPV4_PREFIX);
+    test_parsed_completely_with_one_input_bytes_reader(
+        &valid_wire,
+        &mut Default::default(),
+        &wrap(BgpUpdateMessage::new(
+            vec![],
+            vec![
+                PathAttribute::from(
+                    false,
+                    true,
+                    false,
+                    false,
+                    PathAttributeValue::Origin(Origin::IGP),
+                )
+                .unwrap(),
+                PathAttribute::from(
+                    false,
+                    true,
+                    false,
+                    false,
+                    PathAttributeValue::AsPath(AsPath::as4_path_segments([As4PathSegment::new(
+                        AsPathSegmentType::AsSequence,
+                        [200],
+                    )])),
+                )
+                .unwrap(),
+                PathAttribute::from(
+                    false,
+                    true,
+                    false,
+                    false,
+                    PathAttributeValue::NextHop(NextHop::new(Ipv4Addr::new(172, 16, 0, 20))),
+                )
+                .unwrap(),
+            ],
+            vec![ipv4_prefix],
+        )),
+    );
 }

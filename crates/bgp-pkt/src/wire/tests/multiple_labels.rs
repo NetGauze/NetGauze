@@ -20,7 +20,7 @@
 use crate::capabilities::*;
 use crate::nlri::*;
 use crate::open::BgpOpenMessageParameter;
-use crate::path_attribute::{MpReach, MpUnreach, PathAttribute, PathAttributeValue};
+use crate::path_attribute::{AsPath, MpReach, MpUnreach, PathAttribute, PathAttributeValue};
 use crate::wire::deserializer::BgpParsingContext;
 use crate::wire::deserializer::capabilities::*;
 use crate::wire::deserializer::nlri::*;
@@ -381,6 +381,14 @@ fn test_label_stack_limit_exceeded() {
                     false,
                     false,
                     PathAttributeValue::MpReach(mp_reach),
+                )
+                .unwrap(),
+                PathAttribute::from(
+                    false,
+                    true,
+                    false,
+                    false,
+                    PathAttributeValue::AsPath(AsPath::as4_path_segments([])),
                 )
                 .unwrap(),
             ],
